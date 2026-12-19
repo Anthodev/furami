@@ -2,7 +2,7 @@
   "schema": 1,
   "rust_version": "1.100.1",
   "target": "x86_64-unknown-linux-gnu",
-  "media_lock_sha256": "96d37b6562ce0663efc8b5428da4254535ac215a6cb550190457451d49a9e997",
+  "media_lock_sha256": "62a9d4c6dfabc85ec6faf8e30252b0ef5cc68cd8c229ded79f85479fb0165577",
   "pipewire_sdk": [
     {
       "archive": "libpipewire-0.3-0t64_1.0.5-1ubuntu3.3_amd64.deb",

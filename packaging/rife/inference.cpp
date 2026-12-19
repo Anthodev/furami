@@ -5,6 +5,7 @@
 #include "net.h"
 #include "pipeline.h"
 #include "rife_ops.h"
+#include "native.comp.hex.h"
 #include "rife_postproc.comp.hex.h"
 #include "rife_preproc.comp.hex.h"
 #include "rife_v4_timestep.comp.hex.h"
@@ -68,10 +69,27 @@ bool names_match(const std::vector<const char*>& actual, std::initializer_list<c
            });
 }
 
+bool upscaled(InferenceProfile profile) {
+    return profile == InferenceProfile::NormalUpscaled || profile == InferenceProfile::PerformanceUpscaled;
+}
+
+constexpr unsigned native_group = 8;
+
 } // namespace
+
+bool native_candidate(const Layout& wire, int multiplier, const ncnn::Option& opt,
+                      const VkPhysicalDeviceLimits& limits) {
+    // Five storage buffers: flow, mask, both originals and the destination.
+    return upscaled(wire.inference_profile) && multiplier == 2 &&
+           opt.use_vulkan_compute && !opt.use_image_storage && opt.use_fp16_storage && opt.use_int8_storage &&
+           limits.maxPerStageDescriptorStorageBuffers >= 5 && limits.maxDescriptorSetStorageBuffers >= 5 &&
+           (wire.size.width + native_group - 1) / native_group <= limits.maxComputeWorkGroupCount[0] &&
+           (wire.size.height + native_group - 1) / native_group <= limits.maxComputeWorkGroupCount[1];
+}
 
 struct Inference::Impl {
     const ncnn::VulkanDevice& gpu;
+    const Layout wire;
     YuvRgb converter;
     const Size size;
     const Size padded;
@@ -83,20 +101,29 @@ struct Inference::Impl {
     ncnn::VkAllocator* const staging;
     const std::size_t cache_bytes;
     std::vector<uint8_t> previous_yuv;
-    ncnn::VkMat previous_b;
+    // Both representations share one cache key: the complete planar YUV slot.
+    struct Prepared {
+        ncnn::VkMat inference;
+        ncnn::VkMat original;
+    };
+    Prepared previous_b;
+
+    bool output_selected = false;
+    std::unique_ptr<ncnn::Pipeline> reconstruction;
+    std::vector<ncnn::vk_constant_type> native_params;
 
     Impl(const ncnn::VulkanDevice& device, Layout layout)
-        : gpu(device), converter(layout), size(converter.inference_size()),
+        : gpu(device), wire(layout), converter(layout), size(converter.inference_size()),
           padded{(size.width + 31) & ~31, (size.height + 31) & ~31}, rgb(size.pixels() * 3),
           pre(&gpu), post(&gpu), time(&gpu), blob(gpu.acquire_blob_allocator()),
           staging(gpu.acquire_staging_allocator()),
           // Even when inference is downscaled, the private YUV copy is full
           // resolution. Cap it at 7,372,800 bytes for the largest format (4:2:2).
-          cache_bytes(layout.inference_profile == InferenceProfile::Normal &&
+          cache_bytes((layout.inference_profile == InferenceProfile::Normal || upscaled(layout.inference_profile)) &&
                       layout.size.pixels() <= 2560u * 1440u ? layout.bytes() : 0) {}
 
     ~Impl() {
-        previous_b.release();
+        previous_b = {};
         if (blob)
             gpu.reclaim_blob_allocator(blob);
         if (staging)
@@ -134,7 +161,45 @@ struct Inference::Impl {
         return LoadResult::Ready;
     }
 
-    bool prepare(ncnn::VkCompute& cmd, const ncnn::Option& opt, const uint8_t* source, ncnn::VkMat& prepared) {
+    // Only pipeline setup may fall back to out0. The warm-up selects the
+    // path once, before the first extraction or command submission.
+    void select_output(int multiplier) {
+        output_selected = true;
+        if (!upscaled(wire.inference_profile))
+            return;
+        VkPhysicalDeviceProperties2 properties{};
+        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        ncnn::vkGetPhysicalDeviceProperties2KHR(gpu.info.physical_device(), &properties);
+        if (!native_candidate(wire, multiplier, net.opt, properties.properties.limits))
+            return;
+
+        auto pipeline = std::make_unique<ncnn::Pipeline>(&gpu);
+        pipeline->set_optimal_local_size_xyz(native_group, native_group, 1);
+        if (!compile(*pipeline, native_comp_data, sizeof(native_comp_data), net.opt, {}))
+            return;
+
+        native_params.resize(8);
+        native_params[0].i = wire.size.width;
+        native_params[1].i = wire.size.height;
+        native_params[2].i = size.width;
+        native_params[3].i = size.height;
+        native_params[4].i = padded.width;
+        native_params[5].i = wire.chroma_rows;
+        native_params[6].i = wire.chroma_x;
+        native_params[7].i = wire.chroma_y;
+        reconstruction = std::move(pipeline);
+    }
+
+    bool prepare(ncnn::VkCompute& cmd, const ncnn::Option& opt, const uint8_t* source, Prepared& input) {
+        if (reconstruction) {
+            // record_clone reads exactly the logical bytes into staging now.
+            // Only ncnn's device allocation is rounded up to a multiple of 4.
+            ncnn::Mat yuv(static_cast<int>(wire.bytes()), const_cast<uint8_t*>(source), std::size_t{1}, 1);
+            cmd.record_clone(yuv, input.original, opt);
+            if (input.original.empty())
+                return false;
+        }
+        auto& prepared = input.inference;
         converter.input(source, rgb.data());
         const auto in = opt.use_int8_storage
             ? ncnn::Mat(size.width, size.height, rgb.data(), std::size_t{3}, 1)
@@ -155,8 +220,54 @@ struct Inference::Impl {
         return true;
     }
 
-    bool render(ncnn::VkCompute& cmd, const ncnn::Option& opt, const ncnn::VkMat& a,
-                const ncnn::VkMat& b, float t, uint8_t* dst) {
+    bool download(ncnn::VkCompute& cmd, const ncnn::Option& opt,
+                  const ncnn::VkMat& result, ncnn::Mat& destination) {
+        ncnn::VkMat mapped;
+        if (!result.allocator->mappable) {
+            ncnn::Option copy = opt;
+            copy.blob_vkallocator = staging;
+            cmd.record_clone(result, mapped, copy);
+            if (mapped.empty())
+                return false;
+        }
+        cmd.record_clone(mapped.empty() ? result : mapped, destination, opt);
+        return !destination.empty() && cmd.submit_and_wait() == 0;
+    }
+
+    bool field(const ncnn::VkMat& x, int pack) const {
+        return !x.empty() && x.dims == 3 && x.w == padded.width && x.h == padded.height &&
+               x.c == 1 && x.d == 1 && x.elempack == pack && x.elemsize == 2u * pack &&
+               x.cstep == padded.pixels();
+    }
+
+    bool reconstruct(ncnn::Extractor& ex, ncnn::VkCompute& cmd, const ncnn::Option& opt,
+                     const ncnn::VkMat& a, const ncnn::VkMat& b, uint8_t* dst) {
+        // RIFE 4.6 splits the final flow and sigmoid mask upstream of out0.
+        // Extract in this order on the same light-mode graph.
+        ncnn::VkMat flow, mask;
+        if (ex.extract("327", flow, cmd) != 0 || !field(flow, 4) ||
+            ex.extract("332", mask, cmd) != 0 || !field(mask, 1))
+            return false;
+        if (a.empty() || b.empty() || a.elemsize != 1 || b.elemsize != 1 ||
+            a.total() != wire.bytes() || b.total() != wire.bytes())
+            return false;
+
+        const int length = static_cast<int>(wire.bytes());
+        ncnn::VkMat frame(length, std::size_t{1}, 1, blob);
+        if (frame.empty())
+            return false;
+        // One invocation per luma pixel, not per packed byte.
+        ncnn::VkMat grid;
+        grid.w = wire.size.width;
+        grid.h = wire.size.height;
+        grid.d = grid.c = 1;
+        cmd.record_pipeline(reconstruction.get(), {flow, mask, a, b, frame}, native_params, grid);
+        ncnn::Mat bytes(length, dst, std::size_t{1}, 1);
+        return download(cmd, opt, frame, bytes) && bytes.data == dst;
+    }
+
+    bool render(ncnn::VkCompute& cmd, const ncnn::Option& opt, const Prepared& a,
+                const Prepared& b, float t, uint8_t* dst) {
         ncnn::VkMat time_map;
         time_map.create(padded.width, padded.height, 1, opt.use_fp16_storage ? std::size_t{2} : 4, 1, blob);
         if (time_map.empty())
@@ -171,8 +282,12 @@ struct Inference::Impl {
         ex.set_blob_vkallocator(blob);
         ex.set_workspace_vkallocator(blob);
         ex.set_staging_vkallocator(staging);
-        if (ex.input("in0", a) != 0 || ex.input("in1", b) != 0 || ex.input("in2", time_map) != 0 ||
-            ex.extract("out0", frame, cmd) != 0 || frame.empty() || frame.w != padded.width ||
+        if (ex.input("in0", a.inference) != 0 || ex.input("in1", b.inference) != 0 ||
+            ex.input("in2", time_map) != 0)
+            return false;
+        if (reconstruction)
+            return reconstruct(ex, cmd, opt, a.original, b.original, dst);
+        if (ex.extract("out0", frame, cmd) != 0 || frame.empty() || frame.w != padded.width ||
             frame.h != padded.height || frame.c != 3 || frame.elempack != 1)
             return false;
 
@@ -188,18 +303,9 @@ struct Inference::Impl {
         copy_geometry(crop, 3, cropped);
         cmd.record_pipeline(&post, {frame, cropped}, crop, cropped);
 
-        ncnn::VkMat mapped;
-        if (!cropped.allocator->mappable) {
-            ncnn::Option copy = opt;
-            copy.blob_vkallocator = staging;
-            cmd.record_clone(cropped, mapped, copy);
-            if (mapped.empty())
-                return false;
-        }
         if (opt.use_int8_storage)
             readback = ncnn::Mat(size.width, size.height, rgb.data(), std::size_t{3}, 1);
-        cmd.record_clone(mapped.empty() ? cropped : mapped, readback, opt);
-        if (readback.empty() || cmd.submit_and_wait() != 0)
+        if (!download(cmd, opt, cropped, readback))
             return false;
         if (opt.use_int8_storage && readback.data != rgb.data())
             return false;
@@ -215,16 +321,20 @@ struct Inference::Impl {
         opt.blob_vkallocator = blob;
         opt.workspace_vkallocator = blob;
         opt.staging_vkallocator = staging;
-        ncnn::VkMat a, b;
+        if (upscaled(wire.inference_profile) && multiplier != 2)
+            return false;
+        if (!output_selected)
+            select_output(multiplier);
+        Prepared a, b;
         // The synthetic warm-up passes the same slot twice. Real slots are
         // overwritten between jobs; only their full YUV contents identify A.
         const bool cache = cache_bytes && multiplier == 2 && first != second;
         std::vector<uint8_t> snapshot;
         snapshot.swap(previous_yuv);
-        if (cache && !previous_b.empty() && snapshot.size() == cache_bytes &&
+        if (cache && !previous_b.inference.empty() && snapshot.size() == cache_bytes &&
             std::memcmp(first, snapshot.data(), cache_bytes) == 0)
             a = previous_b;
-        previous_b.release();
+        previous_b = {};
 
         // Reuse the private buffer, not the shared slot, as the source for B.
         // On failure both the snapshot and the tensors die with this job.
@@ -234,7 +344,7 @@ struct Inference::Impl {
         }
         {
             ncnn::VkCompute cmd(&gpu);
-            if ((a.empty() && !prepare(cmd, opt, first, a)) || !prepare(cmd, opt, second, b) ||
+            if ((a.inference.empty() && !prepare(cmd, opt, first, a)) || !prepare(cmd, opt, second, b) ||
                 !render(cmd, opt, a, b, 1.f / multiplier, output[0]))
                 return false;
         }

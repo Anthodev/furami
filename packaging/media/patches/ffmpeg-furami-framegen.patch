@@ -682,10 +682,10 @@ index 0000000..bdfca7b
 +#endif
 diff --git a/libavfilter/furami_framegen_rife.c b/libavfilter/furami_framegen_rife.c
 new file mode 100644
-index 0000000..4dd9ea0
+index 0000000..8198f10
 --- /dev/null
 +++ b/libavfilter/furami_framegen_rife.c
-@@ -0,0 +1,890 @@
+@@ -0,0 +1,891 @@
 +/*
 + * Furami RIFE frame generation channel
 + *
@@ -1183,7 +1183,8 @@ index 0000000..4dd9ea0
 +    void *pixels;
 +
 +    if (!device || av_uuid_parse(device, uuid) < 0 || av_uuid_equal(uuid, nil) ||
-+        (multiplier != 2 && multiplier != 4) || inference_profile > 2 ||
++        (multiplier != 2 && multiplier != 4) ||
++        !ff_furami_rife_profile_supported(multiplier, inference_profile) ||
 +        !ff_furami_rife_frame_supported(frame) ||
 +        !ff_furami_rife_slot_bytes_admissible(frame) ||
 +        !wire_chroma_location(frame, &chroma_x, &chroma_y))
@@ -1218,7 +1219,7 @@ index 0000000..4dd9ea0
 +    put_word(s->hello, 11, wire_range(frame));
 +    put_word(s->hello, 12, chroma_x);
 +    put_word(s->hello, 13, chroma_y);
-+    /* Word 14: 0 = legacy, 1 = normal, 2 = performance. Word 15 stays zero. */
++    /* Word 14 carries the exact requested profile. Word 15 stays zero. */
 +    put_word(s->hello, 14, inference_profile);
 +
 +    memfd = memfd_create("furami-rife-pixels", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -1578,10 +1579,10 @@ index 0000000..4dd9ea0
 +}
 diff --git a/libavfilter/furami_framegen_rife.h b/libavfilter/furami_framegen_rife.h
 new file mode 100644
-index 0000000..2951c78
+index 0000000..2cf7d45
 --- /dev/null
 +++ b/libavfilter/furami_framegen_rife.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,96 @@
 +/*
 + * Furami RIFE frame generation channel
 + *
@@ -1612,6 +1613,12 @@ index 0000000..2951c78
 +#define FURAMI_RIFE_MAX_OUTPUTS 3
 +
 +typedef struct FuramiRife FuramiRife;
++
++/* HELLO word 14: only x2 admits normal upscaled (3) and performance upscaled (4). */
++static inline int ff_furami_rife_profile_supported(unsigned multiplier, unsigned profile)
++{
++    return profile <= 2 || (multiplier == 2 && profile <= 4);
++}
 +
 +/* Software-frame admission check for the RIFE wire. */
 +int ff_furami_rife_frame_supported(const AVFrame *frame);
@@ -2487,10 +2494,10 @@ index 0000000..20579b7
 +}
 diff --git a/libavfilter/vf_furami_framegen.c b/libavfilter/vf_furami_framegen.c
 new file mode 100644
-index 0000000..9af581c
+index 0000000..d5b17ff
 --- /dev/null
 +++ b/libavfilter/vf_furami_framegen.c
-@@ -0,0 +1,649 @@
+@@ -0,0 +1,655 @@
 +/*
 + * Furami preview frame generation
 + *
@@ -2608,8 +2615,9 @@ index 0000000..9af581c
 +    { "model_fd", "Sealed RIFE model weights descriptor", OFFSET(model_fd), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, INT_MAX, FLAGS },
 +    { "rate_num", "input cadence numerator",   OFFSET(rate_num), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, INT_MAX, FLAGS },
 +    { "rate_den", "input cadence denominator", OFFSET(rate_den), AV_OPT_TYPE_INT, { .i64 = 1 }, 1, INT_MAX, FLAGS },
-+    { "inference_profile", "RIFE profile (0=legacy, 1=normal, 2=performance)",
-+      OFFSET(inference_profile), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 2, FLAGS },
++    { "inference_profile", "RIFE profile (0=legacy, 1=normal, 2=performance, "
++                           "3=normal upscaled, 4=performance upscaled; 3 and 4 require x2)",
++      OFFSET(inference_profile), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, 4, FLAGS },
 +    { NULL }
 +};
 +
@@ -2665,6 +2673,11 @@ index 0000000..9af581c
 +    const FuramiRifeAssets supplied = { { s->param_fd, s->model_fd, s->helper_fd } };
 +    const char *trace = getenv("FURAMI_RIFE_LIVE_TRACE");
 +
++    if (!ff_furami_rife_profile_supported(s->multiplier, s->inference_profile)) {
++        av_log(ctx, AV_LOG_ERROR, "inference_profile=%d requires multiplier=2\n",
++               s->inference_profile);
++        return AVERROR(EINVAL);
++    }
 +    s->trace_enabled = trace && !strcmp(trace, "1");
 +    if (s->trace_enabled)
 +        s->trace_start_us = s->trace_last_us = av_gettime_relative();

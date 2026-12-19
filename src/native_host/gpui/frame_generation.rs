@@ -1,9 +1,9 @@
 //! Frame-generation settings page for the GPUI frontend.
 //!
 //! "Frame generation 2×" requests the experimental RIFE 4.6 multiplier.
-//! "Performance mode" independently trades detail in generated frames for
-//! speed. Both switches dispatch the state and probe tokens as rendered and
-//! paint only the runtime's projection, never an optimistic local value.
+//! "Performance mode" and "Upscaling" are independent per-source options.
+//! All switches dispatch the rendered state and probe tokens and paint
+//! only the runtime's projection, never an optimistic local value.
 //!
 //! The page also never treats a detected GPU as proof of generation: the
 //! effective status line is projected by the runtime, and only a rising
@@ -55,6 +55,7 @@ pub(super) const FRAME_GENERATION_TOGGLE_ID: &str = "frameGenerationSelector";
 pub(super) const FRAME_GENERATION_GPU_ID: &str = "frameGenerationGpu";
 const PERFORMANCE_ID: &str = "frameGenerationPerformance";
 const PERFORMANCE_WARNING_ID: &str = "frameGenerationPerformanceWarning";
+const UPSCALING_ID: &str = "frameGenerationUpscaling";
 const GPU_SELECTOR_ID: &str = "frameGenerationGpuSelector";
 pub(super) const FRAME_GENERATION_PROBING_ID: &str = "frameGenerationProbing";
 pub(super) const FRAME_GENERATION_STATUS_ID: &str = "frameGenerationStatus";
@@ -71,6 +72,9 @@ const PROBING_NOTE: &str = "Detecting GPUs…";
 const RECONFIGURING_NOTE: &str = "Frame generation is being reconfigured…";
 const NOTE: &str = "2× may add video latency; audio is unchanged.";
 const PERFORMANCE_LABEL: &str = "Performance mode";
+const UPSCALING_LABEL: &str = "Upscaling";
+const UPSCALING_NOTE: &str =
+    "Uses the original frames to help preserve detail in generated frames.";
 const PERFORMANCE_WARNING: &str = "On lower-end PCs, we strongly recommend 1280×720 capture at 30 fps \
                                    for 720p output at 60 fps. Higher settings may cause stutter or turn off 2×.";
 
@@ -79,9 +83,10 @@ const PERFORMANCE_WARNING: &str = "On lower-end PCs, we strongly recommend 1280�
 const HEADER_ITEM: usize = 0;
 const MODE_ITEM: usize = 1;
 const PERFORMANCE_ITEM: usize = 2;
-// The explanation (with or without the warning) is a separate item so
-// revealing the switch on a short viewport never scrolls it out of view.
-const GPU_TRIGGER_ITEM: usize = PERFORMANCE_ITEM + 2;
+// Each note is a separate item, so revealing a switch on a short
+// viewport never scrolls it out of view, even with a warning.
+const UPSCALING_ITEM: usize = PERFORMANCE_ITEM + 2;
+const GPU_TRIGGER_ITEM: usize = UPSCALING_ITEM + 2;
 
 /// One dispatch captured at paint time, with the tokens and mode rendered in
 /// that frame.
@@ -97,6 +102,11 @@ enum Intent {
         probe_generation: String,
         performance: bool,
     },
+    SetUpscaling {
+        state_token: String,
+        probe_generation: String,
+        upscaling: bool,
+    },
     SelectGpu {
         state_token: String,
         probe_generation: String,
@@ -109,11 +119,12 @@ enum Intent {
 }
 
 /// Page state owned by the companion. The GPU selector has one page-local
-/// disclosure; neither switch has page-local state.
+/// disclosure; no switch has page-local state.
 pub(super) struct FrameGenerationPage {
     gpu_open: Rc<Cell<bool>>,
     mode_toggle: FocusHandle,
     performance_toggle: FocusHandle,
+    upscaling_toggle: FocusHandle,
     gpu_selector: FocusHandle,
     scroll: ScrollHandle,
     gpu_scroll: ScrollHandle,
@@ -127,6 +138,7 @@ impl FrameGenerationPage {
             gpu_open: Rc::default(),
             mode_toggle: cx.focus_handle(),
             performance_toggle: cx.focus_handle(),
+            upscaling_toggle: cx.focus_handle(),
             gpu_selector: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             gpu_scroll: ScrollHandle::new(),
@@ -359,16 +371,12 @@ fn contextual_reason(generation: &FrameGeneration, target: FrameGenerationMode) 
     Some(RECONFIGURING_NOTE.to_owned())
 }
 
-fn performance_intent(generation: &FrameGeneration) -> Option<Intent> {
+/// Both per-source switches share one runtime gate, independent of 2× availability.
+fn profile_tokens(generation: &FrameGeneration) -> Option<(String, String)> {
     if !generation.performance_enabled {
         return None;
     }
-    let (state_token, probe_generation) = intent_tokens(generation)?;
-    Some(Intent::SetPerformance {
-        state_token,
-        probe_generation,
-        performance: !generation.performance,
-    })
+    intent_tokens(generation)
 }
 
 fn select_gpu_intent(generation: &FrameGeneration, uuid: [u8; 16]) -> Option<Intent> {
@@ -424,6 +432,15 @@ impl HostState {
                 probe_generation,
                 *performance,
             ),
+            Intent::SetUpscaling {
+                state_token,
+                probe_generation,
+                upscaling,
+            } => self.runtime.set_frame_generation_upscaling(
+                state_token,
+                probe_generation,
+                *upscaling,
+            ),
             Intent::SelectGpu {
                 state_token,
                 probe_generation,
@@ -465,7 +482,7 @@ fn intent_activation(
     })
 }
 
-/// Activation for either switch: dispatch the rendered intent, then
+/// Activation for a switch: dispatch the rendered intent, then
 /// repaint from the runtime projection. Focus stays on the switch itself.
 fn switch_activation(
     host: Rc<RefCell<HostState>>,
@@ -548,11 +565,16 @@ pub(super) fn focus_targets(
     if mode_switch(&snapshot.frame_generation).enabled {
         targets.push(page.mode_switch_target());
     }
-    if performance_intent(&snapshot.frame_generation).is_some() {
+    if profile_tokens(&snapshot.frame_generation).is_some() {
         targets.push(FocusTarget::scroll_item(
             &page.performance_toggle,
             &page.scroll,
             PERFORMANCE_ITEM,
+        ));
+        targets.push(FocusTarget::scroll_item(
+            &page.upscaling_toggle,
+            &page.scroll,
+            UPSCALING_ITEM,
         ));
     }
     let gpu_selector = snapshot.frame_generation.gpu_selector.as_ref();
@@ -865,9 +887,9 @@ pub(super) fn paint(
         switch_intent(generation, &switch).map(activate),
     );
     let profile = if generation.performance {
-        "Performance: less detail in generated frames."
+        "Performance: favors speed over detail in generated frames."
     } else {
-        "Normal: more detail in generated frames."
+        "Normal: favors detail in generated frames."
     };
     let performance = mode_switch_control(
         PERFORMANCE_ID,
@@ -877,7 +899,31 @@ pub(super) fn paint(
         window,
         &page.performance_toggle,
         regions,
-        performance_intent(generation).map(activate),
+        profile_tokens(generation).map(|(state_token, probe_generation)| {
+            activate(Intent::SetPerformance {
+                state_token,
+                probe_generation,
+                performance: !generation.performance,
+            })
+        }),
+    )
+    .flex_shrink_0()
+    .mt(px(brume::MENU_GROUP_GAP));
+    let upscaling = mode_switch_control(
+        UPSCALING_ID,
+        UPSCALING_LABEL,
+        &format!("{UPSCALING_LABEL}, {UPSCALING_NOTE}"),
+        generation.upscaling,
+        window,
+        &page.upscaling_toggle,
+        regions,
+        profile_tokens(generation).map(|(state_token, probe_generation)| {
+            activate(Intent::SetUpscaling {
+                state_token,
+                probe_generation,
+                upscaling: !generation.upscaling,
+            })
+        }),
     )
     .flex_shrink_0()
     .mt(px(brume::MENU_GROUP_GAP));
@@ -954,28 +1000,35 @@ pub(super) fn paint(
                         .debug_selector(|| FRAME_GENERATION_NOTE_ID.to_owned()),
                 ),
         );
-    let explanation = div()
-        .flex()
-        .flex_col()
-        .flex_shrink_0()
-        .px(px(brume::MENU_ROW_INSET))
-        .gap(px(brume::GAP_SMALL))
-        .child(device_settings::label(profile, LabelVariant::Note))
-        .when(generation.performance, |body| {
-            body.child(
-                device_settings::label(PERFORMANCE_WARNING, LabelVariant::Note)
-                    .id(PERFORMANCE_WARNING_ID)
-                    .accessibility_id(PERFORMANCE_WARNING_ID)
-                    .role(Role::Label)
-                    .aria_label(PERFORMANCE_WARNING)
-                    .debug_selector(|| PERFORMANCE_WARNING_ID.to_owned())
-                    .w_full()
-                    .text_size(px(14.))
-                    .line_height(px(18.))
-                    .text_color(brume::PLAYBACK_PAUSED),
-            )
-        });
-    let mut viewport = viewport.child(mode).child(performance).child(explanation);
+    let explanation = |text| {
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .px(px(brume::MENU_ROW_INSET))
+            .gap(px(brume::GAP_SMALL))
+            .child(device_settings::label(text, LabelVariant::Note))
+    };
+    let performance_note = explanation(profile).when(generation.performance, |body| {
+        body.child(
+            device_settings::label(PERFORMANCE_WARNING, LabelVariant::Note)
+                .id(PERFORMANCE_WARNING_ID)
+                .accessibility_id(PERFORMANCE_WARNING_ID)
+                .role(Role::Label)
+                .aria_label(PERFORMANCE_WARNING)
+                .debug_selector(|| PERFORMANCE_WARNING_ID.to_owned())
+                .w_full()
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .text_color(brume::PLAYBACK_PAUSED),
+        )
+    });
+    let mut viewport = viewport
+        .child(mode)
+        .child(performance)
+        .child(performance_note)
+        .child(upscaling)
+        .child(explanation(UPSCALING_NOTE));
     if let Some(selector) = gpu_selector {
         viewport = viewport.child(paint_gpu_selector(
             page,
@@ -1007,6 +1060,7 @@ pub(super) fn test_projection() -> FrameGeneration {
     FrameGeneration {
         requested: FrameGenerationMode::Off,
         performance: false,
+        upscaling: false,
         performance_enabled: true,
         status: FrameGenerationStatus::Off,
         state_token: "state:1".into(),
@@ -1176,6 +1230,23 @@ mod tests {
         // its initial zero.
         value.probe_generation = "0".into();
         assert!(select_intent(&value, FrameGenerationMode::Off).is_some());
+    }
+
+    #[test]
+    fn framegen_profile_switches_require_enabled_and_valid_rendered_tokens() {
+        let mut value = base();
+        value.state_token = "state:7".into();
+        value.probe_generation = "3".into();
+        assert_eq!(profile_tokens(&value), Some(("state:7".into(), "3".into())));
+
+        value.performance_enabled = false;
+        assert_eq!(profile_tokens(&value), None);
+        value.performance_enabled = true;
+        value.state_token = "7".into();
+        assert_eq!(profile_tokens(&value), None);
+        value.state_token = "state:7".into();
+        value.probe_generation = "03".into();
+        assert_eq!(profile_tokens(&value), None);
     }
 
     #[test]

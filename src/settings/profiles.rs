@@ -19,8 +19,9 @@ pub struct SourceProfile {
     /// The user's frame-generation GPU choice for this source, when one was
     /// ever made. The frame-generation mode itself stays session-only.
     frame_generation_gpu: Option<[u8; 16]>,
-    /// Performance is remembered even while frame generation is off.
+    /// These preferences are independent and survive switching frame generation off.
     frame_generation_performance: bool,
+    frame_generation_upscaling: bool,
 }
 
 impl SourceProfile {
@@ -41,11 +42,17 @@ impl SourceProfile {
             settings,
             frame_generation_gpu,
             frame_generation_performance: false,
+            frame_generation_upscaling: false,
         })
     }
 
     pub(super) fn with_frame_generation_performance(mut self, performance: bool) -> Self {
         self.frame_generation_performance = performance;
+        self
+    }
+
+    pub(super) fn with_frame_generation_upscaling(mut self, upscaling: bool) -> Self {
+        self.frame_generation_upscaling = upscaling;
         self
     }
 
@@ -63,6 +70,10 @@ impl SourceProfile {
 
     pub fn frame_generation_performance(&self) -> bool {
         self.frame_generation_performance
+    }
+
+    pub fn frame_generation_upscaling(&self) -> bool {
+        self.frame_generation_upscaling
     }
 }
 
@@ -180,14 +191,9 @@ impl SourceProfiles {
         if uuid == [0; 16] {
             return false;
         }
-        let binding = self.binding_for(selected, serial_unique);
-        match self.find_mut(selected, binding) {
-            Some(profile) => {
-                profile.frame_generation_gpu = Some(uuid);
-                true
-            }
-            None => false,
-        }
+        self.update_frame_generation_choice(selected, serial_unique, |profile| {
+            profile.frame_generation_gpu = Some(uuid);
+        })
     }
 
     /// Returns whether a profile matched, even when restoring Normal.
@@ -197,11 +203,33 @@ impl SourceProfiles {
         serial_unique: bool,
         performance: bool,
     ) -> bool {
+        self.update_frame_generation_choice(identity, serial_unique, |profile| {
+            profile.frame_generation_performance = performance;
+        })
+    }
+
+    pub(crate) fn set_frame_generation_upscaling(
+        &mut self,
+        identity: &DeviceIdentity,
+        serial_unique: bool,
+        upscaling: bool,
+    ) -> bool {
+        self.update_frame_generation_choice(identity, serial_unique, |profile| {
+            profile.frame_generation_upscaling = upscaling;
+        })
+    }
+
+    fn update_frame_generation_choice(
+        &mut self,
+        identity: &DeviceIdentity,
+        serial_unique: bool,
+        update: impl FnOnce(&mut SourceProfile),
+    ) -> bool {
         let binding = self.binding_for(identity, serial_unique);
         let Some(profile) = self.find_mut(identity, binding) else {
             return false;
         };
-        profile.frame_generation_performance = performance;
+        update(profile);
         true
     }
 
@@ -287,6 +315,7 @@ impl SourceProfiles {
                 settings,
                 frame_generation_gpu: initial_frame_generation_gpu.filter(|uuid| *uuid != [0; 16]),
                 frame_generation_performance: false,
+                frame_generation_upscaling: false,
             });
         }
         // Once a Topology profile exists its binding carries this history, so

@@ -27,7 +27,10 @@ namespace {
 Size inference_size(Size input, InferenceProfile profile) {
     constexpr Size performance{854, 480};
     Size cap{1280, 720};
-    if (profile == InferenceProfile::Performance) {
+    if (profile == InferenceProfile::NormalUpscaled) {
+        cap = {1152, 648};
+    } else if (profile == InferenceProfile::Performance ||
+               profile == InferenceProfile::PerformanceUpscaled) {
         cap = performance;
     } else if (profile == InferenceProfile::Legacy) {
         const char* value = std::getenv("FURAMI_RIFE_PERFORMANCE");

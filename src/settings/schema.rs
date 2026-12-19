@@ -174,8 +174,9 @@ struct Profile<const VERSION: u64> {
     /// key and means no explicit choice. An explicit `null` is a schema
     /// violation, never "no choice" (manual visitor below).
     frame_generation_gpu: Option<[u8; 16]>,
-    /// Older documents omit this key and use Normal.
+    /// Older documents omit both flags and use Normal without upscaling.
     frame_generation_performance: bool,
+    frame_generation_upscaling: bool,
 }
 
 impl<'de, const VERSION: u64> Deserialize<'de> for Profile<VERSION> {
@@ -208,6 +209,7 @@ impl<'de, const VERSION: u64> Visitor<'de> for ProfileVisitor<VERSION> {
         let mut settings: Option<Applied<VERSION>> = None;
         let mut frame_generation_gpu: Option<Option<[u8; 16]>> = None;
         let mut frame_generation_performance: Option<bool> = None;
+        let mut frame_generation_upscaling: Option<bool> = None;
 
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
@@ -223,7 +225,7 @@ impl<'de, const VERSION: u64> Visitor<'de> for ProfileVisitor<VERSION> {
                     }
                     settings = Some(map.next_value()?);
                 }
-                // Both frame-generation keys are unknown in v2.
+                // Frame-generation keys are unknown in v2.
                 "frame_generation_gpu" if VERSION == 3 => {
                     if frame_generation_gpu.is_some() {
                         return Err(de::Error::duplicate_field("frame_generation_gpu"));
@@ -238,6 +240,12 @@ impl<'de, const VERSION: u64> Visitor<'de> for ProfileVisitor<VERSION> {
                         return Err(de::Error::duplicate_field("frame_generation_performance"));
                     }
                     frame_generation_performance = Some(map.next_value::<bool>()?);
+                }
+                "frame_generation_upscaling" if VERSION == 3 => {
+                    if frame_generation_upscaling.is_some() {
+                        return Err(de::Error::duplicate_field("frame_generation_upscaling"));
+                    }
+                    frame_generation_upscaling = Some(map.next_value::<bool>()?);
                 }
                 other => {
                     let fields = if VERSION == 3 {
@@ -255,6 +263,7 @@ impl<'de, const VERSION: u64> Visitor<'de> for ProfileVisitor<VERSION> {
             settings: settings.ok_or_else(|| de::Error::missing_field("settings"))?,
             frame_generation_gpu: frame_generation_gpu.flatten(),
             frame_generation_performance: frame_generation_performance.unwrap_or(false),
+            frame_generation_upscaling: frame_generation_upscaling.unwrap_or(false),
         })
     }
 }
@@ -401,6 +410,7 @@ const PROFILE_FIELDS: &[&str] = &[
     "settings",
     "frame_generation_gpu",
     "frame_generation_performance",
+    "frame_generation_upscaling",
 ];
 const LEGACY_PROFILE_FIELDS: &[&str] = &["binding", "settings"];
 const APPLIED_FIELDS: &[&str] = &["video", "audio", "renderer"];
@@ -1147,7 +1157,8 @@ fn stored_from_profiles<const VERSION: u64>(
                 applied_from_dto(profile.settings)?,
                 profile.frame_generation_gpu,
             )?
-            .with_frame_generation_performance(profile.frame_generation_performance))
+            .with_frame_generation_performance(profile.frame_generation_performance)
+            .with_frame_generation_upscaling(profile.frame_generation_upscaling))
         })
         .collect::<Result<Vec<_>, SettingsValidationError>>()?;
     let profiles = SourceProfiles::new(entries)?;
@@ -1189,6 +1200,8 @@ impl Serialize for ProfilesWrite<'_> {
             frame_generation_gpu: Option<[u8; 16]>,
             #[serde(skip_serializing_if = "Option::is_none")]
             frame_generation_performance: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            frame_generation_upscaling: Option<bool>,
         }
         let mut sequence = serializer.serialize_seq(Some(self.0.entries().len()))?;
         for profile in self.0.entries() {
@@ -1204,6 +1217,7 @@ impl Serialize for ProfilesWrite<'_> {
                 frame_generation_performance: profile
                     .frame_generation_performance()
                     .then_some(true),
+                frame_generation_upscaling: profile.frame_generation_upscaling().then_some(true),
             })?;
         }
         sequence.end()

@@ -6380,9 +6380,14 @@ mod tests {
         // Enabling with a restored profile is not an edit.
         assert!(engine.take_verified_frame_generation_profile().is_none());
 
+        let prior = engine.model().last_valid().unwrap().clone();
+        engine
+            .edit_draft(engine.model().draft().revision, settings(30))
+            .unwrap();
+        let draft = engine.model().draft().clone();
         let expected = engine.model().state_identity();
         engine
-            .set_frame_generation_profile(expected, InferenceProfile::Normal)
+            .set_frame_generation_profile(expected, InferenceProfile::PerformanceUpscaled)
             .unwrap();
         assert!(engine.take_verified_frame_generation_profile().is_none());
         engine.validator_mut().finish(Ok(()));
@@ -6394,8 +6399,17 @@ mod tests {
         engine.poll();
         assert_eq!(
             engine.take_verified_frame_generation_profile(),
-            Some((identity, InferenceProfile::Normal))
+            Some((identity, InferenceProfile::PerformanceUpscaled))
         );
+        assert_eq!(
+            engine.runner.opens.last().unwrap().1.video,
+            prior.settings().video
+        );
+        assert_eq!(
+            engine.validator.requests.last().unwrap().revision,
+            prior.revision()
+        );
+        assert_eq!(engine.model().draft(), &draft);
         assert!(engine.take_verified_frame_generation_profile().is_none());
         assert!(engine.take_verified_applied().is_none());
 
@@ -6437,11 +6451,11 @@ mod tests {
             .unwrap();
         assert!(engine.frame_generation_opening.is_none());
         engine
-            .set_frame_generation_profile(expected, InferenceProfile::Performance)
+            .set_frame_generation_profile(expected, InferenceProfile::NormalUpscaled)
             .unwrap();
         assert_eq!(
             engine.frame_generation_profile(),
-            Some(InferenceProfile::Performance)
+            Some(InferenceProfile::NormalUpscaled)
         );
         assert!(engine.take_verified_frame_generation_profile().is_none());
         assert!(
@@ -6469,6 +6483,53 @@ mod tests {
         assert!(engine.take_verified_frame_generation_profile().is_none());
         assert_eq!(engine.runner.opens.len(), 2);
         assert_eq!(engine.runner.frame_generation.last().unwrap(), &Some(plan));
+    }
+
+    #[test]
+    fn frame_generation_upscaling_open_failure_restores_off_without_a_profile_receipt() {
+        let mut engine = native_node_engine();
+        let initial = initial(&mut engine);
+        let prior = engine.model().last_valid().unwrap().clone();
+        let plan = crate::media::frame_generation::fixture_plan(
+            FrameGenerationMode::Twice,
+            prior.settings().video.fixture_mode().rate,
+        )
+        .with_inference_profile(InferenceProfile::Performance);
+        engine
+            .set_frame_generation(engine.model().state_identity(), Some(plan))
+            .unwrap();
+        reopen_frame(&mut engine, initial, true);
+
+        let expected = engine.model().state_identity();
+        engine
+            .set_frame_generation_profile(expected, InferenceProfile::PerformanceUpscaled)
+            .unwrap();
+        validate(&mut engine);
+        engine.runner_mut().barrier(expected.attempt().unwrap());
+        engine.poll();
+        let candidate = engine.runner.opens.last().unwrap().0;
+        assert_eq!(candidate.purpose, AttemptPurpose::Candidate);
+        engine.runner_mut().fail("profile reopen failed");
+        engine.poll();
+        assert!(engine.take_verified_frame_generation_profile().is_none());
+
+        engine.runner_mut().barrier(candidate.attempt);
+        engine.poll();
+        validate(&mut engine);
+        let (restore, settings, _) = engine.runner.opens.last().unwrap();
+        assert_eq!(restore.purpose, AttemptPurpose::Restore);
+        assert_eq!(restore.apply, candidate.apply);
+        assert_eq!(settings.video, prior.settings().video);
+        assert!(engine.runner.frame_generation.last().unwrap().is_none());
+        engine.runner_mut().verified();
+        engine.poll();
+        assert_eq!(
+            engine.model().phase(),
+            ProductPhase::ErrorWithActiveRestored
+        );
+        assert_eq!(engine.frame_generation().0, FrameGenerationMode::Off);
+        assert!(engine.take_verified_frame_generation_profile().is_none());
+        assert!(engine.take_verified_applied().is_none());
     }
 
     #[test]

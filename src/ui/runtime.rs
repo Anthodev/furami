@@ -150,6 +150,12 @@ struct PendingSelection {
     origin: SelectionOrigin,
     profile_seed: Option<ProfileSeed>,
 }
+#[derive(Clone, Copy)]
+enum FrameGenerationOption {
+    Performance(bool),
+    Upscaling(bool),
+}
+
 /// Blocking frame-generation discovery: the Vulkan GPU probe and the RIFE
 /// install check, each run on its own worker.
 #[derive(Clone, Copy)]
@@ -1825,7 +1831,10 @@ impl CaptureRuntime {
             self.dirty |= self.ui.rife_install.request_check(discovery.rife);
         }
     }
-    fn performance_serial_unique(&self, identity: &crate::domain::capture::DeviceIdentity) -> bool {
+    fn frame_generation_serial_unique(
+        &self,
+        identity: &crate::domain::capture::DeviceIdentity,
+    ) -> bool {
         self.ui
             .selected_binding
             .as_ref()
@@ -1852,14 +1861,28 @@ impl CaptureRuntime {
             .or_else(|| model.last_valid())
             .map_or(&model.draft().settings, |applied| applied.settings());
         let identity = &settings.video.identity;
-        if self
-            .persistence
-            .source_profile_performance(identity, self.performance_serial_unique(identity))
-        {
-            InferenceProfile::Performance
-        } else {
-            InferenceProfile::Normal
-        }
+        let serial_unique = self.frame_generation_serial_unique(identity);
+        InferenceProfile::from_options(
+            self.persistence
+                .source_profile_performance(identity, serial_unique),
+            self.persistence
+                .source_profile_upscaling(identity, serial_unique),
+        )
+    }
+
+    fn save_frame_generation_profile(
+        &mut self,
+        identity: &crate::domain::capture::DeviceIdentity,
+        profile: InferenceProfile,
+    ) {
+        let serial_unique = self.frame_generation_serial_unique(identity);
+        self.persistence.set_source_profile_performance(
+            identity,
+            serial_unique,
+            profile.performance(),
+        );
+        self.persistence
+            .set_source_profile_upscaling(identity, serial_unique, profile.upscaling());
     }
 
     fn frame_generation_projection(&self, state_token: &str) -> projection::FrameGeneration {
@@ -1922,12 +1945,14 @@ impl CaptureRuntime {
                 }
             })
             .collect();
+        let profile = self.frame_generation_profile();
         projection::FrameGeneration {
             state_token: state_token.to_owned(),
             probe_generation: probe.generation.to_string(),
             probing: probe.worker.is_some(),
             requested,
-            performance: self.frame_generation_profile() == InferenceProfile::Performance,
+            performance: profile.performance(),
+            upscaling: profile.upscaling(),
             performance_enabled: capture.is_some()
                 && !pending
                 && (requested == FrameGenerationMode::Off || status.reason().is_none()),
@@ -2617,26 +2642,58 @@ impl CaptureRuntime {
         probe_generation: &str,
         performance: bool,
     ) -> UiUpdate {
-        match self.admit_frame_generation_performance(state_token, probe_generation, performance) {
+        self.set_frame_generation_option(
+            state_token,
+            probe_generation,
+            FrameGenerationOption::Performance(performance),
+        )
+    }
+
+    pub(crate) fn set_frame_generation_upscaling(
+        &mut self,
+        state_token: &str,
+        probe_generation: &str,
+        upscaling: bool,
+    ) -> UiUpdate {
+        self.set_frame_generation_option(
+            state_token,
+            probe_generation,
+            FrameGenerationOption::Upscaling(upscaling),
+        )
+    }
+
+    fn set_frame_generation_option(
+        &mut self,
+        state_token: &str,
+        probe_generation: &str,
+        option: FrameGenerationOption,
+    ) -> UiUpdate {
+        match self.admit_frame_generation_option(state_token, probe_generation, option) {
             Ok(()) => {
                 self.ui.error = None;
                 self.dirty = true;
             }
-            Err((code, message)) => self.ui_reject(
-                code,
-                "setFrameGenerationPerformance",
-                "frameGenerationPerformance",
-                message,
-            ),
+            Err((code, message)) => {
+                let (action, field) = match option {
+                    FrameGenerationOption::Performance(_) => (
+                        "setFrameGenerationPerformance",
+                        "frameGenerationPerformance",
+                    ),
+                    FrameGenerationOption::Upscaling(_) => {
+                        ("setFrameGenerationUpscaling", "frameGenerationUpscaling")
+                    }
+                };
+                self.ui_reject(code, action, field, message);
+            }
         }
         self.poll()
     }
 
-    fn admit_frame_generation_performance(
+    fn admit_frame_generation_option(
         &mut self,
         state_token: &str,
         probe_generation: &str,
-        performance: bool,
+        option: FrameGenerationOption,
     ) -> Result<(), (&'static str, String)> {
         self.frame_generation_intent_guard(state_token, probe_generation)?;
         if self.ui.resolving.is_some()
@@ -2645,6 +2702,15 @@ impl CaptureRuntime {
         {
             return Err(("busy", CommandRejection::ApplyInProgress.to_string()));
         }
+        let current = self.frame_generation_profile();
+        let profile = match option {
+            FrameGenerationOption::Performance(enabled) => {
+                InferenceProfile::from_options(enabled, current.upscaling())
+            }
+            FrameGenerationOption::Upscaling(enabled) => {
+                InferenceProfile::from_options(current.performance(), enabled)
+            }
+        };
         let engine = self.engine.as_mut().ok_or_else(|| {
             (
                 "unavailable",
@@ -2656,11 +2722,6 @@ impl CaptureRuntime {
             return Err(("stale_state", CommandRejection::StaleState.to_string()));
         }
         if engine.frame_generation().0 != FrameGenerationMode::Off {
-            let profile = if performance {
-                InferenceProfile::Performance
-            } else {
-                InferenceProfile::Normal
-            };
             return engine
                 .set_frame_generation_profile(expected, profile)
                 .map_err(|reason| ("unavailable", reason.to_string()));
@@ -2669,21 +2730,15 @@ impl CaptureRuntime {
         let capture = engine
             .effect_capture(expected)
             .map_err(|reason| ("unavailable", reason.to_string()))?;
-        let identity = capture.settings().video.identity.clone();
-        let serial_unique = self.performance_serial_unique(&identity);
-        if self
-            .persistence
-            .source_profile_performance(&identity, serial_unique)
-            != performance
-        {
+        if current != profile {
+            let identity = capture.settings().video.identity.clone();
             // No reopen changes the model identity, so retire the old token here.
             self.ui.state_sequence = self
                 .ui
                 .state_sequence
                 .checked_add(1)
                 .ok_or_else(|| ("stale_state", CommandRejection::StaleState.to_string()))?;
-            self.persistence
-                .set_source_profile_performance(&identity, serial_unique, performance);
+            self.save_frame_generation_profile(&identity, profile);
         }
         Ok(())
     }
@@ -3849,12 +3904,7 @@ impl CaptureRuntime {
             .and_then(Engine::take_verified_frame_generation_profile)
             && self.persistence.mutations_open()
         {
-            let serial_unique = self.performance_serial_unique(&identity);
-            self.persistence.set_source_profile_performance(
-                &identity,
-                serial_unique,
-                profile == InferenceProfile::Performance,
-            );
+            self.save_frame_generation_profile(&identity, profile);
             self.dirty = true;
         }
         self.sync_ui_tokens();
@@ -7411,7 +7461,59 @@ mod tests {
     }
 
     #[test]
-    fn frame_generation_performance_while_off_survives_restart_per_source() {
+    fn frame_generation_upscaling_while_off_shares_the_performance_guard() {
+        let (mut runtime, drivers, driver) = frame_generation_gpu_fixture();
+        let original = runtime.poll().ui_snapshot.unwrap();
+        let menu = &original.frame_generation;
+        assert!(!menu.upscaling);
+
+        let stale = runtime.set_frame_generation_upscaling(&menu.state_token, "2", true);
+        let rejected = stale.ui_snapshot.unwrap();
+        let error = rejected.intent_error.as_ref().unwrap();
+        assert_eq!(error.code, "stale_probe");
+        assert_eq!(error.action, "setFrameGenerationUpscaling");
+        assert!(!rejected.frame_generation.upscaling);
+
+        let chosen =
+            runtime.set_frame_generation_upscaling(&menu.state_token, &menu.probe_generation, true);
+        assert!(!chosen.release_native && !chosen.create_native);
+        let current = chosen.ui_snapshot.unwrap();
+        assert_eq!(current.generation, original.generation);
+        assert!(current.frame_generation.upscaling && !current.frame_generation.performance);
+        assert_ne!(current.frame_generation.state_token, menu.state_token);
+
+        let stale = runtime.set_frame_generation_performance(
+            &menu.state_token,
+            &menu.probe_generation,
+            true,
+        );
+        let rejected = stale.ui_snapshot.unwrap();
+        assert_eq!(rejected.intent_error.as_ref().unwrap().code, "stale_state");
+        assert_eq!(rejected.frame_generation, current.frame_generation);
+
+        let menu = &current.frame_generation;
+        let both = runtime.set_frame_generation_performance(
+            &menu.state_token,
+            &menu.probe_generation,
+            true,
+        );
+        let both = both.ui_snapshot.unwrap();
+        assert!(both.frame_generation.performance && both.frame_generation.upscaling);
+        let stale = runtime.set_frame_generation_upscaling(
+            &menu.state_token,
+            &menu.probe_generation,
+            false,
+        );
+        let rejected = stale.ui_snapshot.unwrap();
+        assert_eq!(rejected.intent_error.as_ref().unwrap().code, "stale_state");
+        assert_eq!(rejected.frame_generation, both.frame_generation);
+        assert!(drivers.try_recv().is_err());
+        cleanup(&mut runtime);
+        driver.destroyed.recv().unwrap();
+    }
+
+    #[test]
+    fn frame_generation_options_while_off_survive_restart_per_source() {
         let store = WritableSettings::new();
         let mut session = PersistenceSession::load(Ok(store.path()));
         remember_profile(&mut session, profile_fixture_settings(1));
@@ -7433,6 +7535,7 @@ mod tests {
                 let menu = &runtime.ui.snapshot.as_ref().unwrap().frame_generation;
                 assert_eq!(menu.requested, FrameGenerationMode::Off);
                 assert_eq!(menu.performance, expected, "source {index}");
+                assert_eq!(menu.upscaling, expected, "source {index}");
             }
 
             finish_frame_generation_gpu_fixture(&mut runtime);
@@ -7451,12 +7554,25 @@ mod tests {
             assert_eq!(chosen.applied, original.applied);
             assert_eq!(chosen.frame_generation.requested, FrameGenerationMode::Off);
             assert_eq!(chosen.frame_generation.performance, choice);
+            assert_eq!(chosen.frame_generation.upscaling, saved);
             assert_eq!(chosen.frame_generation.gpu_selector, menu.gpu_selector);
+
+            let current = &chosen.frame_generation;
+            let update = runtime.set_frame_generation_upscaling(
+                &current.state_token,
+                &current.probe_generation,
+                choice,
+            );
+            assert!(!update.release_native && !update.create_native);
+            let chosen = update.ui_snapshot.unwrap();
+            assert_eq!(chosen.frame_generation.performance, choice);
+            assert_eq!(chosen.frame_generation.upscaling, choice);
             assert!(drivers.try_recv().is_err());
 
             let restored = save_and_restart_frame_generation(runtime, incumbent.unwrap(), &store);
             assert_eq!(restored.requested, FrameGenerationMode::Off);
             assert_eq!(restored.performance, choice);
+            assert_eq!(restored.upscaling, choice);
             assert_eq!(restored.gpu_selector.unwrap().selected, None);
         }
     }
@@ -7500,7 +7616,49 @@ mod tests {
         let live = runtime.ui.snapshot.as_ref().unwrap().clone();
         let menu = &live.frame_generation;
         assert!(menu.performance && menu.performance_enabled);
+        assert!(!menu.upscaling);
         assert_eq!(live.applied, active.applied);
+
+        let identity = runtime
+            .engine
+            .as_ref()
+            .unwrap()
+            .model()
+            .last_valid()
+            .unwrap()
+            .settings()
+            .video
+            .identity
+            .clone();
+        let unique = runtime.frame_generation_serial_unique(&identity);
+        let opening =
+            runtime.set_frame_generation_upscaling(&menu.state_token, &menu.probe_generation, true);
+        let pending = &opening.ui_snapshot.as_ref().unwrap().frame_generation;
+        assert!(!pending.performance_enabled);
+        assert!(
+            runtime
+                .persistence
+                .source_profile_performance(&identity, unique)
+        );
+        assert!(
+            !runtime
+                .persistence
+                .source_profile_upscaling(&identity, unique)
+        );
+        let driver = complete_profile_source(&mut runtime, &drivers, opening, Some(driver));
+        let upscaled = runtime.ui.snapshot.as_ref().unwrap().clone();
+        let menu = &upscaled.frame_generation;
+        assert!(menu.upscaling && menu.performance && menu.performance_enabled);
+        assert_eq!(upscaled.applied, active.applied);
+        assert!(
+            runtime
+                .persistence
+                .source_profile_upscaling(&identity, unique)
+        );
+        assert_eq!(
+            runtime.frame_generation_profile(),
+            InferenceProfile::PerformanceUpscaled
+        );
         assert_eq!(
             runtime
                 .engine
@@ -7518,7 +7676,7 @@ mod tests {
         let driver = complete_profile_source(&mut runtime, &drivers, opening, Some(driver));
         let off = runtime.ui.snapshot.as_ref().unwrap().clone();
         let menu = &off.frame_generation;
-        assert!(menu.performance && menu.performance_enabled);
+        assert!(menu.upscaling && menu.performance && menu.performance_enabled);
         assert_eq!(menu.requested, FrameGenerationMode::Off);
         finish_frame_generation_gpu_fixture(&mut runtime);
         let opening = runtime.set_frame_generation(
@@ -7528,13 +7686,17 @@ mod tests {
         );
         let driver = complete_profile_source(&mut runtime, &drivers, opening, Some(driver));
         let menu = &runtime.ui.snapshot.as_ref().unwrap().frame_generation;
-        assert!(menu.performance && menu.performance_enabled);
+        assert!(menu.upscaling && menu.performance && menu.performance_enabled);
         assert_eq!(menu.requested, FrameGenerationMode::Twice);
+        assert_eq!(
+            runtime.engine.as_ref().unwrap().frame_generation_profile(),
+            Some(InferenceProfile::PerformanceUpscaled)
+        );
         assert!(drivers.try_recv().is_err());
 
         let restored = save_and_restart_frame_generation(runtime, driver, &store);
         assert_eq!(restored.requested, FrameGenerationMode::Off);
-        assert!(restored.performance);
+        assert!(restored.performance && restored.upscaling);
         assert_eq!(restored.gpu_selector.unwrap().selected, Some(uuid));
     }
 

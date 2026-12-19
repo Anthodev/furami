@@ -2934,8 +2934,9 @@ fn frame_generation_performance_round_trips_per_source_and_clears_on_normal() {
     profiles.upsert_verified(&applied_settings(b.clone()), ProfileBinding::Serial);
     let (mut store, _) = SettingsStore::load(path.clone());
 
-    for performance in [true, false] {
+    for (performance, upscaling) in [(true, false), (true, true), (false, true), (false, false)] {
         assert!(profiles.set_frame_generation_performance(&a.video.identity, true, performance));
+        assert!(profiles.set_frame_generation_upscaling(&a.video.identity, true, upscaling));
         store
             .save_profiles(&profiles, Some(&b.video.identity), preferences())
             .unwrap();
@@ -2945,13 +2946,15 @@ fn frame_generation_performance_round_trips_per_source_and_clears_on_normal() {
         for profile in wire["profiles"].as_array().unwrap() {
             let settings = &profile["settings"];
             let serial = settings["video"]["identity"]["serial"].as_str();
-            let enabled = performance && serial == a.video.identity.serial();
-            let expected = enabled.then_some(serde_json::Value::Bool(true));
-            assert_eq!(
-                profile.get("frame_generation_performance"),
-                expected.as_ref()
-            );
-            assert!(settings.get("frame_generation_performance").is_none());
+            for (key, enabled) in [
+                ("frame_generation_performance", performance),
+                ("frame_generation_upscaling", upscaling),
+            ] {
+                let expected = (enabled && serial == a.video.identity.serial())
+                    .then_some(serde_json::Value::Bool(true));
+                assert_eq!(profile.get(key), expected.as_ref());
+                assert!(settings.get(key).is_none());
+            }
         }
 
         let (_, outcome) = SettingsStore::load(path.clone());
@@ -2963,6 +2966,8 @@ fn frame_generation_performance_round_trips_per_source_and_clears_on_normal() {
         let second = profiles.lookup_profile(&b.video.identity, true).unwrap();
         assert_eq!(first.frame_generation_performance(), performance);
         assert!(!second.frame_generation_performance());
+        assert_eq!(first.frame_generation_upscaling(), upscaling);
+        assert!(!second.frame_generation_upscaling());
         assert_eq!(first.settings(), &a);
         assert_eq!(second.settings(), &b);
     }
@@ -2971,14 +2976,22 @@ fn frame_generation_performance_round_trips_per_source_and_clears_on_normal() {
 
 #[test]
 fn frame_generation_performance_defaults_to_normal_in_v3_but_rejects_non_booleans() {
-    let directory = temp_dir("framegen-performance-v3");
+    assert_frame_generation_flag_v3("frame_generation_performance");
+}
+
+#[test]
+fn frame_generation_upscaling_defaults_to_off_in_v3_but_rejects_non_booleans() {
+    assert_frame_generation_flag_v3("frame_generation_upscaling");
+}
+
+fn assert_frame_generation_flag_v3(key: &str) {
+    let directory = temp_dir("framegen-flag-v3");
     let path = settings_path(&directory);
     let (mut store, _) = SettingsStore::load(path.clone());
     let applied = applied_settings(draft_settings());
     persist_verified(&mut store, &applied, preferences()).unwrap();
     let mut wire: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(wire["schema_version"], 3);
-    let key = "frame_generation_performance";
     assert!(wire["profiles"][0].get(key).is_none());
     for value in [None, Some(false)] {
         if let Some(value) = value {
@@ -2987,16 +3000,18 @@ fn frame_generation_performance_defaults_to_normal_in_v3_but_rejects_non_boolean
         }
         let (_, outcome) = SettingsStore::load(path.clone());
         let LoadOutcome::Loaded { document, .. } = outcome else {
-            panic!("v3 must accept an absent or false performance preference");
+            panic!("v3 must accept an absent or false {key}");
         };
-        assert!(!document.profiles.entries()[0].frame_generation_performance());
+        let profile = &document.profiles.entries()[0];
+        assert!(!profile.frame_generation_performance());
+        assert!(!profile.frame_generation_upscaling());
     }
 
     let field = format!(r#""{key}":false"#);
     let duplicated = wire
         .to_string()
         .replacen(&field, &format!("{field},{field}"), 1);
-    refused_schema(&directory, "duplicate performance key", &duplicated);
+    refused_schema(&directory, "duplicate frame-generation flag", &duplicated);
     assert_eq!(fs::read(&path).unwrap(), duplicated.as_bytes());
 
     for invalid in [
@@ -3006,7 +3021,7 @@ fn frame_generation_performance_defaults_to_normal_in_v3_but_rejects_non_boolean
     ] {
         wire["profiles"][0][key] = invalid;
         let json = wire.to_string();
-        refused_schema(&directory, "non-boolean performance preference", &json);
+        refused_schema(&directory, "non-boolean frame-generation flag", &json);
         assert_eq!(fs::read(&path).unwrap(), json.as_bytes());
     }
     fs::remove_dir_all(directory).unwrap();
@@ -3014,19 +3029,31 @@ fn frame_generation_performance_defaults_to_normal_in_v3_but_rejects_non_boolean
 
 #[test]
 fn frame_generation_performance_key_is_refused_in_v2_documents() {
-    let directory = temp_dir("framegen-performance-v2");
+    assert_frame_generation_flag_refused_in_v2("frame_generation_performance");
+}
+
+#[test]
+fn frame_generation_upscaling_key_is_refused_in_v2_documents() {
+    assert_frame_generation_flag_refused_in_v2("frame_generation_upscaling");
+}
+
+fn assert_frame_generation_flag_refused_in_v2(key: &str) {
+    let directory = temp_dir("framegen-flag-v2");
     let path = settings_path(&directory);
     let serial = wire_profile("serial", APPLIED);
     let plain = v2_document(&format!("[{serial}]"), "null");
     fs::write(&path, &plain).unwrap();
     let (_, outcome) = SettingsStore::load(path.clone());
-    assert!(matches!(outcome, LoadOutcome::Loaded { .. }));
+    let LoadOutcome::Loaded { document, .. } = outcome else {
+        panic!("v2 must accept the original profile");
+    };
+    assert!(!document.profiles.entries()[0].frame_generation_upscaling());
 
     let mut wire: serde_json::Value = serde_json::from_str(&plain).unwrap();
-    for performance in [true, false] {
-        wire["profiles"][0]["frame_generation_performance"] = performance.into();
+    for enabled in [true, false] {
+        wire["profiles"][0][key] = enabled.into();
         let json = wire.to_string();
-        refused_schema(&directory, "performance key in v2", &json);
+        refused_schema(&directory, "frame-generation flag in v2", &json);
         assert_eq!(fs::read(&path).unwrap(), json.as_bytes());
     }
     fs::remove_dir_all(directory).unwrap();
@@ -3433,6 +3460,11 @@ fn v1_migration_is_lazy_and_the_first_global_save_preserves_full_profile_and_pre
     let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(wire["schema_version"], 3);
     assert!(wire.get("applied").is_none());
+    assert!(
+        wire["profiles"][0]
+            .get("frame_generation_upscaling")
+            .is_none()
+    );
     let (_, outcome) = SettingsStore::load(path);
     let LoadOutcome::Loaded {
         document: migrated, ..

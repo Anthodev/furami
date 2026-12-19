@@ -204,6 +204,27 @@ pub enum InferenceProfile {
     #[default]
     Normal,
     Performance,
+    NormalUpscaled,
+    PerformanceUpscaled,
+}
+
+impl InferenceProfile {
+    pub(crate) const fn from_options(performance: bool, upscaling: bool) -> Self {
+        match (performance, upscaling) {
+            (false, false) => Self::Normal,
+            (true, false) => Self::Performance,
+            (false, true) => Self::NormalUpscaled,
+            (true, true) => Self::PerformanceUpscaled,
+        }
+    }
+
+    pub(crate) const fn performance(self) -> bool {
+        matches!(self, Self::Performance | Self::PerformanceUpscaled)
+    }
+
+    pub(crate) const fn upscaling(self) -> bool {
+        matches!(self, Self::NormalUpscaled | Self::PerformanceUpscaled)
+    }
 }
 
 /// One verified RIFE 4.6 installation, exact adapter and admitted input rate.
@@ -225,7 +246,9 @@ impl FrameGenerationPlan {
         input_rate: FrameRate,
         install: VerifiedRifeInstall,
     ) -> Result<Self, FrameGenerationUnavailable> {
-        if mode == FrameGenerationMode::Off || device_uuid == [0; 16] || !rate_admitted(input_rate)
+        if mode != FrameGenerationMode::Twice
+            || device_uuid == [0; 16]
+            || !rate_admitted(input_rate)
         {
             return Err(FrameGenerationUnavailable::Unsupported);
         }
@@ -272,6 +295,8 @@ impl FrameGenerationPlan {
             None => "",
             Some(InferenceProfile::Normal) => ":inference_profile=1",
             Some(InferenceProfile::Performance) => ":inference_profile=2",
+            Some(InferenceProfile::NormalUpscaled) => ":inference_profile=3",
+            Some(InferenceProfile::PerformanceUpscaled) => ":inference_profile=4",
         };
         format!(
             "@{FILTER_LABEL}:lavfi=[furami_framegen=multiplier={multiplier}{profile}:device={}:rate_num={}:rate_den={}:helper_fd={helper_fd}:param_fd={param_fd}:model_fd={model_fd}]",
@@ -603,7 +628,7 @@ mod tests {
                 format!("\"{token}\"")
             );
         }
-        for token in ["", "auto", "amd", "nvidia", "intel", "2x "] {
+        for token in ["", "auto", "amd", "nvidia", "intel", "2x ", "4x"] {
             assert_eq!(FrameGenerationMode::from_token(token), None);
         }
     }
@@ -653,28 +678,30 @@ mod tests {
     fn framegen_profile_is_frozen_per_plan_without_changing_cadence() {
         let rate = FrameRate::new(30, 1).unwrap();
         let base = fixture_plan(FrameGenerationMode::Twice, rate);
-        let normal = base
-            .clone()
-            .with_inference_profile(InferenceProfile::Normal);
-        let performance = base
-            .clone()
-            .with_inference_profile(InferenceProfile::Performance);
-
-        assert_ne!(normal, performance);
         assert_eq!(base.inference_profile(), None);
-        for (plan, profile, option) in [
-            (normal, InferenceProfile::Normal, ":inference_profile=1"),
-            (
-                performance,
-                InferenceProfile::Performance,
-                ":inference_profile=2",
-            ),
+        for (performance, upscaling, profile, value) in [
+            (false, false, InferenceProfile::Normal, 1),
+            (true, false, InferenceProfile::Performance, 2),
+            (false, true, InferenceProfile::NormalUpscaled, 3),
+            (true, true, InferenceProfile::PerformanceUpscaled, 4),
         ] {
+            assert_eq!(
+                InferenceProfile::from_options(performance, upscaling),
+                profile
+            );
+            assert_eq!(profile.performance(), performance);
+            assert_eq!(profile.upscaling(), upscaling);
+            let plan = base.clone().with_inference_profile(profile);
             assert_eq!(plan.inference_profile(), Some(profile));
             assert_eq!(plan.mode(), FrameGenerationMode::Twice);
             assert_eq!(plan.input_rate(), rate);
-            assert!(plan.filter_spec().contains(option));
-            assert_eq!(plan.filter_spec().replace(option, ""), base.filter_spec());
+            assert_eq!(
+                plan.filter_spec(),
+                base.filter_spec().replace(
+                    "multiplier=2:",
+                    &format!("multiplier=2:inference_profile={value}:"),
+                )
+            );
         }
     }
 

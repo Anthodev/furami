@@ -117,6 +117,7 @@ impl RuntimeCoordinator {
         install_rife(state_token: &str, probe_generation: &str);
         set_frame_generation(state_token: &str, probe_generation: &str, mode: FrameGenerationMode);
         set_frame_generation_performance(state_token: &str, probe_generation: &str, performance: bool);
+        set_frame_generation_upscaling(state_token: &str, probe_generation: &str, upscaling: bool);
         select_frame_generation_gpu(state_token: &str, probe_generation: &str, uuid: [u8; 16]);
         select_capture(revision: &str, catalog: &str, row: &str);
         select_size(revision: &str, catalog: &str, row: &str);

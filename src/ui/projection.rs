@@ -58,6 +58,8 @@ pub(crate) struct FrameGeneration {
     pub probing: bool,
     pub requested: FrameGenerationMode,
     pub performance: bool,
+    pub upscaling: bool,
+    /// Both profile switches require the same verified capture and probe.
     pub performance_enabled: bool,
     pub status: FrameGenerationStatus,
     pub rows: Vec<FrameGenerationRow>,

@@ -250,6 +250,7 @@ pub struct PersistenceSession {
     profiles: SourceProfiles,
     pending_frame_generation_gpus: PendingChoices<[u8; 16]>,
     pending_frame_generation_performance: PendingChoices<bool>,
+    pending_frame_generation_upscaling: PendingChoices<bool>,
     last_source: Option<DeviceIdentity>,
     close: CloseState,
     reset_token: Option<u64>,
@@ -275,6 +276,7 @@ impl PersistenceSession {
             profiles: SourceProfiles::default(),
             pending_frame_generation_gpus: PendingChoices::default(),
             pending_frame_generation_performance: PendingChoices::default(),
+            pending_frame_generation_upscaling: PendingChoices::default(),
             last_source: None,
             close: CloseState::Open,
             reset_token: None,
@@ -429,6 +431,34 @@ impl PersistenceSession {
             identity,
             binding,
             (!stored).then_some(performance),
+        );
+    }
+
+    pub fn source_profile_upscaling(&self, identity: &DeviceIdentity, serial_unique: bool) -> bool {
+        self.profiles
+            .lookup_profile(identity, serial_unique)
+            .map(|profile| profile.frame_generation_upscaling())
+            .or_else(|| {
+                self.pending_frame_generation_upscaling
+                    .get(identity, self.profile_binding(identity, serial_unique))
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn set_source_profile_upscaling(
+        &mut self,
+        identity: &DeviceIdentity,
+        serial_unique: bool,
+        upscaling: bool,
+    ) {
+        let binding = self.profile_binding(identity, serial_unique);
+        let stored =
+            self.profiles
+                .set_frame_generation_upscaling(identity, serial_unique, upscaling);
+        self.pending_frame_generation_upscaling.set(
+            identity,
+            binding,
+            (!stored).then_some(upscaling),
         );
     }
 
@@ -648,7 +678,7 @@ impl PersistenceSession {
         let identity = &applied.settings().video.identity;
         self.last_source = Some(identity.clone());
         // A collision observed since admission can narrow the binding. Use
-        // the same restriction-aware matching for both pending choices.
+        // the same restriction-aware matching for all pending choices.
         let effective_binding = self.profile_binding(identity, binding == ProfileBinding::Serial);
         let pending_gpu = self
             .pending_frame_generation_gpus
@@ -676,6 +706,16 @@ impl PersistenceSession {
                 identity,
                 effective_binding == ProfileBinding::Serial,
                 performance,
+            );
+        }
+        if let Some(upscaling) = self
+            .pending_frame_generation_upscaling
+            .take(identity, effective_binding)
+        {
+            self.profiles.set_frame_generation_upscaling(
+                identity,
+                effective_binding == ProfileBinding::Serial,
+                upscaling,
             );
         }
         self.user_apply = None;
@@ -821,6 +861,7 @@ impl PersistenceSession {
                 self.profiles = SourceProfiles::default();
                 self.pending_frame_generation_gpus = PendingChoices::default();
                 self.pending_frame_generation_performance = PendingChoices::default();
+                self.pending_frame_generation_upscaling = PendingChoices::default();
                 self.last_source = None;
                 self.user_apply = None;
                 self.user_open = None;
@@ -1876,6 +1917,8 @@ mod tests {
         let identity = settings.video.identity.clone();
         assert!(!session.source_profile_performance(&identity, true));
         session.set_source_profile_performance(&identity, true, true);
+        assert!(!session.source_profile_upscaling(&identity, true));
+        session.set_source_profile_upscaling(&identity, true, true);
         session.set_source_profile_gpu(&identity, true, [7; 16]);
         assert!(session.source_profile_performance(&identity, true));
         assert!(session.source_profile(&identity, true).is_none());
@@ -1884,6 +1927,7 @@ mod tests {
         user_apply(&mut session, settings);
         let restored = PersistenceSession::load(Ok(temp.file()));
         assert!(restored.source_profile_performance(&identity, true));
+        assert!(restored.source_profile_upscaling(&identity, true));
         assert_eq!(restored.source_profile_gpu(&identity, true), Some([7; 16]));
 
         user_apply(&mut session, selection(30000));
@@ -1899,7 +1943,39 @@ mod tests {
         assert!(session.quit_allowed());
         let restored = PersistenceSession::load(Ok(temp.file()));
         assert!(!restored.source_profile_performance(&identity, true));
+        assert!(restored.source_profile_upscaling(&identity, true));
         assert_eq!(restored.source_profile_gpu(&identity, true), Some([9; 16]));
+    }
+
+    #[test]
+    fn frame_generation_upscaling_at_close_only_saves_verified_sources() {
+        let temp = Temp::new();
+        let mut session = PersistenceSession::load(Ok(temp.file()));
+        let settings = selection(60000);
+        let verified = &settings.video.identity;
+        let pending = &other_source().video.identity;
+        session.set_source_profile_upscaling(verified, true, true);
+        session.set_source_profile_upscaling(verified, true, true);
+        assert!(session.source_profile_upscaling(verified, true));
+        assert!(!session.source_profile_performance(verified, true));
+        assert!(!temp.file().exists());
+
+        user_apply(&mut session, settings.clone());
+        session.set_source_profile_upscaling(verified, true, false);
+        session.set_source_profile_upscaling(verified, true, false);
+        session.set_source_profile_upscaling(pending, true, true);
+        assert!(!session.source_profile_upscaling(verified, true));
+        let before_close = PersistenceSession::load(Ok(temp.file()));
+        assert!(before_close.source_profile_upscaling(verified, true));
+
+        assert!(session.request_close());
+        session.drained();
+        assert!(session.quit_allowed());
+        let restored = PersistenceSession::load(Ok(temp.file()));
+        assert!(restored.source_profile(verified, true).is_some());
+        assert!(!restored.source_profile_upscaling(verified, true));
+        assert!(restored.source_profile(pending, true).is_none());
+        assert!(!restored.source_profile_upscaling(pending, true));
     }
 
     #[test]
@@ -1911,7 +1987,9 @@ mod tests {
         let first = &a.video.identity;
         let second = &b.video.identity;
         session.set_source_profile_performance(first, true, true);
+        session.set_source_profile_upscaling(first, true, true);
         assert!(!session.source_profile_performance(second, true));
+        assert!(!session.source_profile_upscaling(second, true));
         session.set_source_profile_performance(second, true, true);
         session.set_source_profile_performance(second, true, false);
         assert!(!session.source_profile_performance(second, true));
@@ -1923,11 +2001,16 @@ mod tests {
         assert!(!restored.source_profile_performance(second, true));
 
         session.set_source_profile_performance(second, true, true);
+        session.set_source_profile_upscaling(second, true, true);
         user_apply(&mut session, b.clone());
+        assert!(session.source_profile_upscaling(first, true));
+        assert!(session.source_profile_upscaling(second, true));
         session.request_reset();
         session.decide_reset(session.reset_token(), true);
         assert!(!session.source_profile_performance(first, true));
         assert!(!session.source_profile_performance(second, true));
+        assert!(!session.source_profile_upscaling(first, true));
+        assert!(!session.source_profile_upscaling(second, true));
         let restored = PersistenceSession::load(Ok(temp.file()));
         assert!(restored.source_profile(second, true).is_none());
     }
@@ -1952,10 +2035,16 @@ mod tests {
         session.set_source_profile_performance(second, true, false);
         session.set_source_profile_performance(first, true, true);
         session.set_source_profile_gpu(second, true, [3; 16]);
+        session.set_source_profile_upscaling(first, true, false);
+        session.set_source_profile_upscaling(second, true, true);
+        assert!(session.source_profile_upscaling(first, true));
+        assert!(!session.source_profile_upscaling(first, false));
         assert!(session.source_profile_performance(second, true));
         assert!(!session.source_profile_performance(second, false));
 
         session.observe_profile_identities([first, second].into_iter());
+        assert!(!session.source_profile_upscaling(first, true));
+        assert!(session.source_profile_upscaling(second, true));
         assert!(!session.source_profile_performance(second, true));
         session.set_source_profile_performance(second, true, false);
         user_apply(&mut session, b.clone());
@@ -1964,6 +2053,8 @@ mod tests {
         let restored = PersistenceSession::load(Ok(temp.file()));
         assert!(restored.source_profile_performance(first, true));
         assert!(!restored.source_profile_performance(second, true));
+        assert!(!restored.source_profile_upscaling(first, true));
+        assert!(restored.source_profile_upscaling(second, true));
         assert_eq!(restored.source_profile_gpu(first, true), None);
         assert_eq!(restored.source_profile_gpu(second, true), Some([3; 16]));
     }

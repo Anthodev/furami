@@ -142,7 +142,8 @@ int serve() {
     constexpr uint64_t max_mapping_bytes = 256ULL * 1024 * 1024;
     constexpr uint64_t max_pixels = max_mapping_bytes / (5 * 2);
     if (hello != Receive::Message || !valid(p, Hello, 15) ||
-        p[14] > static_cast<uint32_t>(furami::InferenceProfile::Performance) ||
+        p[14] > static_cast<uint32_t>(furami::InferenceProfile::PerformanceUpscaled) ||
+        (p[5] != 2 && p[14] > static_cast<uint32_t>(furami::InferenceProfile::Performance)) ||
         p[2] == 0 || p[3] == 0 || ((p[2] | p[3]) & 1) ||
         uint64_t(p[2]) * p[3] > max_pixels ||
         (p[4] != 1 && p[4] != 2) || (p[5] != 2 && p[5] != 4) ||

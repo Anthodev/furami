@@ -98,6 +98,8 @@ static bool check_resize(const char* mode, Size size,
 int main() {
     if (!check_resize("480", {854, 480}) || !check_resize("1", {640, 360}) ||
         !check_resize("0", {1280, 720}) ||
+        !check_resize("480", {1152, 648}, InferenceProfile::NormalUpscaled) ||
+        !check_resize("0", {854, 480}, InferenceProfile::PerformanceUpscaled) ||
         !check_resize("480", {1280, 720}, InferenceProfile::Normal) ||
         !check_resize("0", {854, 480}, InferenceProfile::Performance)) {
         std::fprintf(stderr, "Resize differs from the centered 4:2:0 reference\n");

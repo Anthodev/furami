@@ -1,0 +1,87 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage: require
+#extension GL_EXT_shader_8bit_storage: require
+
+layout(binding = 0) readonly buffer Flow { sfpvec4 flows[]; };
+layout(binding = 1) readonly buffer Mask { sfp masks[]; };
+layout(binding = 2) readonly buffer A { uint8_t src_a[]; };
+layout(binding = 3) readonly buffer B { uint8_t src_b[]; };
+layout(binding = 4) writeonly buffer Output { uint8_t dst[]; };
+
+// ncnn 20220728 recognises push constants by this exact block name.
+layout(push_constant) uniform parameter {
+    int width;
+    int height;
+    int iw;
+    int ih;
+    int stride;
+    int rows;
+    int cx;
+    int cy;
+} p;
+
+float read_sample(bool a, int i) {
+    return float(a ? uint(src_a[i]) : uint(src_b[i]));
+}
+
+// Pixel centres are integer coordinates in each plane. Clamp each tap, never
+// let an edge interpolation read a neighbouring row or plane.
+ivec4 taps(vec2 pos, ivec2 extent, int stride, int base) {
+    ivec2 lo = clamp(ivec2(floor(pos)), ivec2(0), extent - 1);
+    ivec2 hi = min(lo + 1, extent - 1);
+    return base + ivec4(lo.x, hi.x, lo.x, hi.x) + stride * ivec4(lo.yy, hi.yy);
+}
+
+float warp(bool a, vec2 pos, ivec2 extent, int base) {
+    ivec4 i = taps(pos, extent, extent.x, base);
+    vec2 f = fract(pos);
+    float u = mix(read_sample(a, i.x), read_sample(a, i.y), f.x);
+    float v = mix(read_sample(a, i.z), read_sample(a, i.w), f.x);
+    return mix(u, v, f.y);
+}
+
+// The field has two xy displacements in inference pixels. The sigmoid mask
+// weights A. Sample both at the same physical centre, never in the padding.
+void motion(vec2 centre, vec2 spacing, out vec4 flow, out float mask) {
+    ivec2 extent = ivec2(p.iw, p.ih);
+    vec2 scale = vec2(p.width, p.height) / vec2(extent);
+    vec2 pos = clamp((centre+0.5)/scale-0.5, vec2(0), vec2(extent-1));
+    ivec4 i = taps(pos, extent, p.stride, 0);
+    vec2 f = fract(pos);
+    vec4 lo = mix(buffer_ld4(flows, i.x), buffer_ld4(flows, i.y), f.x);
+    vec4 hi = mix(buffer_ld4(flows, i.z), buffer_ld4(flows, i.w), f.x);
+    flow = mix(lo, hi, f.y) * (scale/spacing).xyxy;
+    float m0 = mix(buffer_ld1(masks, i.x), buffer_ld1(masks, i.y), f.x);
+    float m1 = mix(buffer_ld1(masks, i.z), buffer_ld1(masks, i.w), f.x);
+    mask = mix(m0, m1, f.y);
+}
+
+void blend(ivec2 id, ivec2 extent, int base, vec4 flow, float mask) {
+    // Clamp to the original, not the zero-filled inference tensor.
+    vec2 edge = vec2(extent-1);
+    vec2 a = clamp(vec2(id)+flow.xy, vec2(0), edge);
+    vec2 b = clamp(vec2(id)+flow.zw, vec2(0), edge);
+    float y = mix(warp(false,b,extent,base), warp(true,a,extent,base), mask);
+    dst[base + id.y*extent.x + id.x] = uint8_t(uint(clamp(y+0.5,0.0,255.0)));
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 full = ivec2(p.width, p.height);
+    if (any(greaterThanEqual(id,full))) return;
+    vec4 flow;
+    float mask;
+    motion(vec2(id), vec2(1), flow, mask);
+    blend(id, full, 0, flow, mask);
+
+    // Reuse the chroma taps for U and V. Siting is in 1/256 luma samples,
+    // identical in source and destination, so only the vector needs scaling.
+    ivec2 step_uv = ivec2(2, p.rows);
+    ivec2 uv = full/step_uv;
+    if (any(greaterThanEqual(id,uv))) return;
+    vec2 centre = vec2(id*step_uv) + vec2(p.cx,p.cy)/256.0;
+    motion(centre, vec2(step_uv), flow, mask);
+    int pixels = p.width*p.height;
+    blend(id, uv, pixels, flow, mask);
+    blend(id, uv, pixels+uv.x*uv.y, flow, mask);
+}

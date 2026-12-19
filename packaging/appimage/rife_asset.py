@@ -17,7 +17,7 @@ SOURCES = Path(__file__).resolve().parent / 'sources.py'
 LICENSES = ('furami', 'glslang', 'ncnn', 'rife-ncnn-vulkan')
 RECIPE_FILES = (
     'CMakeLists.txt', 'README.md', 'build.sh', 'helper.cpp', 'inference.cpp',
-    'inference.h', 'sources.lock', 'warp.patch', 'yuv.cpp', 'yuv.h',
+    'inference.h', 'native.comp', 'sources.lock', 'warp.patch', 'yuv.cpp', 'yuv.h',
 )
 PROVIDER_FILES = (
     'furami-rife-helper',

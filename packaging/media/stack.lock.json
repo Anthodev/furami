@@ -52,7 +52,7 @@
         },
         {
           "file": "patches/ffmpeg-furami-framegen.patch",
-          "sha256": "e1e8ae8eeab940afca109b9edfbb9a355f04d5e5a270404d8c37f4d946aacd3a"
+          "sha256": "a7095fe7e5545a0ad8e9553d6410a1319f62161ea93a83e6b9618f27929f6a01"
         }
       ]
     }

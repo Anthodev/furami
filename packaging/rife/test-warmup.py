@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check GPU warm-up before Ready and Normal 2x frame reuse against legacy inference."""
+"""Check GPU warm-up before Ready, 2x frame reuse and Normal parity with legacy."""
 import argparse
 import fcntl
 import mmap
@@ -34,26 +34,65 @@ def memfd(stack, name, size=0, contents=None):
     return fd
 
 
-def cache_sequence(job, pixels):
-    def frame(y, u=128, v=128):
-        return bytes([y]) * pixels + bytes([u]) * (pixels // 4) + bytes([v]) * (pixels // 4)
+def cache_sequence(job, pixels, chroma, profile):
+    # Shift textured bands by nine pixels. A tile divides each 2560-pixel row.
+    tile = bytes([64, 88]) * 32 + bytes([160, 184]) * 32
+    shifted = tile[-9:] + tile[:-9]
 
-    a, b, c, d = (frame(y) for y in (64, 112, 128, 160))
-    cu, dv = frame(128, u=176), frame(160, v=80)
-    # Both slots change on a jump. Comparing against the live second slot
-    # instead of a private snapshot would falsely reuse C or D.
-    pairs = ((a, b), (b, c), (cu, cu), (cu, d), (dv, dv), (dv, a))
-    controls = ((c, cu), (d, dv))  # Outputs if the old first input were reused.
-    results = [job(seq, left, right) for seq, (left, right) in enumerate(pairs + controls, 2)]
-    if results[2] == results[-2] or results[4] == results[-1]:
-        raise RuntimeError("2x: stale input indistinguishable after a chroma-only jump")
-    return results
+    def frame(pattern, u=128, v=128):
+        return (pattern * (pixels // len(pattern)) +
+                bytes([u]) * chroma + bytes([v]) * chroma)
+
+    a, b = frame(tile), frame(shifted)
+    av, bu = frame(tile, v=96), frame(shifted, u=160)
+    label = f"2x profile {profile}"
+
+    # Cold references for this profile: each left frame differs in luma
+    # from the previous right frame, so the input cache cannot hit.
+    motion = job(a, b)
+    v = job(av, av)
+    u = job(bu, bu)
+    if job(a, av) == v or job(b, bu) == u:
+        raise RuntimeError(f"{label}: stale chroma would be indistinguishable")
+
+    # Check gross contrast inside the bands, not the driver's subpixel prediction.
+    y = motion[:pixels]
+    blend = bytes((x + z) // 2 for x, z in zip(tile, shifted, strict=True))
+    if y in (a[:pixels], b[:pixels], blend * (pixels // len(tile))):
+        raise RuntimeError(f"{label}: copied or averaged moving inputs")
+    dark, light = y[32::128], y[96::128]
+    if sum(light) - sum(dark) < 32 * len(dark):
+        raise RuntimeError(f"{label}: lost moving bands")
+
+    job(bu, a)
+    if job(a, b) != motion:
+        raise RuntimeError(f"{label}: cache hit changed motion output")
+    # Overwrite both shared slots: only a private snapshot can detect each jump.
+    if job(bu, bu) != u:
+        raise RuntimeError(f"{label}: stale input after U-only jump")
+    job(bu, a)
+    if job(av, av) != v:
+        raise RuntimeError(f"{label}: stale input after V-only jump")
 
 
-def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_request=False):
+def check_native(job, pixels, chroma, profile):
+    # The RGB round trip clips this out-of-gamut colour. Warping identical
+    # constant YUV planes must preserve every sample.
+    saturated = bytes([64]) * pixels + bytes([240]) * chroma + bytes([16]) * chroma
+    preserved = job(saturated, saturated) == saturated
+    expect_native = profile in (3, 4)
+    if preserved != expect_native:
+        sampling = "4:2:2" if chroma == pixels // 2 else "4:2:0"
+        expected = "native YUV preservation" if expect_native else "classic RGB clipping"
+        raise RuntimeError(f"2x profile {profile} {sampling}: expected {expected}")
+
+
+def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_request=False,
+          yuv422=False, require_native=False):
     width, height = 2560, 1440
     pixels = width * height
-    slot = pixels * 3 // 2  # planar 4:2:0
+    pixel_format, chroma = (2, pixels // 2) if yuv422 else (1, pixels // 4)
+    slot = pixels + 2 * chroma
     extent = (1 + multiplier) * slot
     with ExitStack() as stack:
         parent, child = socket.socketpair(type=socket.SOCK_SEQPACKET)
@@ -77,22 +116,27 @@ def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_
         pid = os.posix_spawn(helper, [helper], env, file_actions=actions)
         child.close()
         try:
-            parent.sendall(packet(1, width, height, 1, multiplier,
+            parent.sendall(packet(1, width, height, pixel_format, multiplier,
                                   *struct.unpack("<4I", uuid.bytes), 2, 1, 0, 0, profile, reserved))
             reply = parent.recv(PACKET.size)
             if expect_bad_request:
                 if reply != packet(5, 1):
-                    raise RuntimeError(f"expected BadRequest for HELLO words 14/15: {profile}/{reserved}")
+                    raise RuntimeError(
+                        f"{multiplier}x: expected BadRequest for HELLO words 14/15: {profile}/{reserved}"
+                    )
                 return []
             if reply != packet(2):
-                raise RuntimeError("helper did not send Ready")
+                raise RuntimeError(f"{multiplier}x profile {profile}: helper did not send Ready")
 
             def check_outputs(stage):
                 for offset in range(2 * slot, extent, slot):
                     if mapping[offset:offset + slot] == untouched:
                         raise RuntimeError(f"{multiplier}x: output slot untouched at {stage}")
 
-            def job(seq, left, right):
+            results = []
+
+            def job(left, right):
+                seq = len(results) + 1
                 mapping[:slot] = left
                 mapping[slot:2 * slot] = right
                 mapping[outputs] = untouched * (multiplier - 1)
@@ -100,12 +144,16 @@ def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_
                 if parent.recv(PACKET.size) != packet(4, seq, 0):
                     raise RuntimeError(f"{multiplier}x: missing result for job {seq}")
                 check_outputs("Result")
-                return mapping[outputs]
+                results.append(mapping[outputs])
+                return results[-1]
 
             check_outputs("Ready")
             gray = bytes([96]) * pixels + bytes([128]) * (slot - pixels)
-            job(1, gray, gray)
-            results = cache_sequence(job, pixels) if multiplier == 2 else []
+            job(gray, gray)
+            if multiplier == 2:
+                cache_sequence(job, pixels, chroma, profile)
+            if require_native:
+                check_native(job, pixels, chroma, profile)
         except BaseException:
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
@@ -123,15 +171,27 @@ if __name__ == "__main__":
     parser.add_argument("helper", type=Path)
     parser.add_argument("model", type=Path)
     parser.add_argument("uuid", type=UUID)
+    parser.add_argument("--require-native", action="store_true",
+                        help="require native YUV reconstruction in both upscaled profiles (4:2:0 and 4:2:2)")
     args = parser.parse_args()
-    helper = str(args.helper.resolve())
-    check(helper, args.model, args.uuid, 2, profile=3, expect_bad_request=True)
-    check(helper, args.model, args.uuid, 2, reserved=1, expect_bad_request=True)
-    legacy = check(helper, args.model, args.uuid, 2, profile=0)
-    normal = check(helper, args.model, args.uuid, 2, profile=1)
-    for seq, (expected, actual) in enumerate(zip(legacy, normal, strict=True), 2):
+    target = str(args.helper.resolve()), args.model, args.uuid
+    check(*target, 2, profile=5, expect_bad_request=True)
+    check(*target, 2, reserved=1, expect_bad_request=True)
+    for profile in (3, 4):
+        check(*target, 4, profile=profile, expect_bad_request=True)
+        check(*target, 2, profile=profile, reserved=1, expect_bad_request=True)
+
+    classic = zip(check(*target, 2, profile=0), check(*target, 2, profile=1), strict=True)
+    for seq, (expected, actual) in enumerate(classic, 1):
         if actual != expected:
             raise RuntimeError(f"2x: Normal differs from legacy at job {seq}")
     print("2x: GPU warm-up complete at Ready, first Job processed, Normal matches legacy")
-    check(helper, args.model, args.uuid, 4)
+    for profile, name in ((2, "Performance"), (3, "NormalUpscaled"), (4, "PerformanceUpscaled")):
+        check(*target, 2, profile=profile, require_native=args.require_native)
+        if args.require_native:
+            check(*target, 2, profile=profile, yuv422=True, require_native=True)
+        print(f"2x {name}: GPU warm-up complete at Ready, motion and cache controls passed")
+    if args.require_native:
+        print("2x: profiles 3 and 4 preserved native YUV in 4:2:0 and 4:2:2; classic control clipped")
+    check(*target, 4)
     print("4x: GPU warm-up complete at Ready, first Job processed")

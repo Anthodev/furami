@@ -17,7 +17,14 @@ struct Size {
 };
 
 // HELLO word 14. Only legacy senders defer to FURAMI_RIFE_PERFORMANCE.
-enum class InferenceProfile : uint32_t { Legacy = 0, Normal = 1, Performance = 2 };
+enum class InferenceProfile : uint32_t {
+    Legacy = 0,
+    Normal = 1,
+    Performance = 2,
+    // Upscaling is only available for 2x interpolation.
+    NormalUpscaled = 3,
+    PerformanceUpscaled = 4,
+};
 
 // The wire is always planar: FFmpeg unpacks NV12/YUYV before sharing a slot.
 struct Layout {

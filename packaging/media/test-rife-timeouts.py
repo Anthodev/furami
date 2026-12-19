@@ -116,7 +116,7 @@ def asset(stack, name, data, executable=False):
         return ro
 
 
-def verify(root, case, rate, native, log):
+def verify(root, case, rate, profile, native, log):
     require("config in time_base: 1/60000," in log, "wrong or missing filter clock")
     # Every distinct original must leave before the next input reaches
     # the filter. Output PTS use 1/60000 s; input ticks use 1/rate.
@@ -135,6 +135,7 @@ def verify(root, case, rate, native, log):
             f"unexpected jobs {jobs}")
     trace, = [dict(re.findall(r"(\w+)=(\S+)", line)) for line in log.splitlines()
               if "furami_rife_live_trace " in line and "event=final" in line and "ready=1" in line]
+    require(trace.get("inference_profile") == str(profile), trace)
     late = int(trace["late"])
     samples = re.findall(r"\bpts:\s*(-?\d+)[^\n]*\nfurami\.framegen=v1:(\w+):(\d+):(\d+)",
                          (root / "status").read_text())
@@ -266,7 +267,29 @@ def run(ffmpeg, case, rate, profile):
             diagnostic.seek(0)
             log = diagnostic.read().decode()
         require(not proc.returncode, log[-1500:])
-        return verify(root, case, rate, native, log)
+        return verify(root, case, rate, profile, native, log)
+
+
+def check_profile_options(ffmpeg):
+    # No assets: accepted options must still let the native frame through.
+    frame = b"FRAME\n" + original(0)
+    source = f"YUV4MPEG2 W{WIDTH} H{HEIGHT} F30:1 Ip A1:1 C420jpeg\n".encode() + frame
+    for multiplier in (2, 4):
+        for profile in range(-1, 6):
+            graph = (f"furami_framegen=multiplier={multiplier}:rate_num=30:rate_den=1:"
+                     f"inference_profile={profile}")
+            proc = subprocess.run(
+                [ffmpeg, "-loglevel", "error", "-f", "yuv4mpegpipe", "-i", "pipe:0",
+                 "-vf", graph, "-fps_mode", "passthrough", "-f", "yuv4mpegpipe", "pipe:1"],
+                input=source, capture_output=True, timeout=5,
+                env=dict(os.environ, FURAMI_RIFE_LIVE_TRACE="1", AV_LOG_FORCE_NOCOLOR="1"))
+            log = proc.stderr.decode()
+            if profile in ((0, 1, 2, 3, 4) if multiplier == 2 else (0, 1, 2)):
+                require(not proc.returncode and proc.stdout.partition(b"\n")[2] == frame
+                        and f" inference_profile={profile} " in log, f"{graph}: {log}")
+            else:
+                require(proc.returncode and not proc.stdout and "inference_profile" in log,
+                        f"expected rejection of {graph}: {log}")
 
 
 def main():
@@ -275,10 +298,17 @@ def main():
     parser.add_argument("--case", choices=CASES, action="append")
     args = parser.parse_args()
     failed = False
+    if not args.case or "control" in args.case:
+        try:
+            check_profile_options(args.ffmpeg.resolve())
+            print("PASS inference_profile option matrix")
+        except (AssertionError, OSError, subprocess.TimeoutExpired) as exc:
+            print(f"FAIL inference_profile option matrix: {exc}", file=sys.stderr)
+            failed = True
     for case in args.case or CASES:
         for rate in (30, 60):
-            # Cover omitted (legacy), explicit Normal and explicit Performance.
-            for profile in (0, 1, 2) if case == "control" else (0,):
+            # The helper checks the entire HELLO, including omitted (legacy) and reserved words.
+            for profile in range(5) if case == "control" else (0,):
                 label = f"{case} {rate} Hz profile={profile}"
                 try:
                     print(f"PASS {label}: {run(args.ffmpeg.resolve(), case, rate, profile)}")

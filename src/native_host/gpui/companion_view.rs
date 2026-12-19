@@ -1502,6 +1502,7 @@ mod interaction_tests {
             let status = bounds(cx, "frameGenerationStatus");
             let effective = bounds(cx, "frameGenerationEffectiveValue");
             let performance = bounds(cx, "frameGenerationPerformance");
+            let upscaling = bounds(cx, "frameGenerationUpscaling");
             let gpu = bounds(cx, "frameGenerationGpuSelector");
             assert_eq!(panel.size.width, px(brume::MENU_WIDTH.min(width - 16.)));
             assert_eq!(back.center().y, title.center().y);
@@ -1514,8 +1515,10 @@ mod interaction_tests {
             );
             assert!(status.top() <= effective.top() && effective.bottom() <= status.bottom());
             assert!(
-                status.bottom() < performance.top() && performance.bottom() < gpu.top(),
-                "both switches precede the hardware choice"
+                status.bottom() < performance.top()
+                    && performance.bottom() < upscaling.top()
+                    && upscaling.bottom() < gpu.top(),
+                "all switches precede the hardware choice"
             );
             assert_eq!(row.left(), back.left() + px(1.), "one card border");
             let inset = f32::from(back.left() - panel.left()) / f32::from(panel.size.width);
@@ -1989,7 +1992,7 @@ mod interaction_tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn gpui_host_framegen_performance_warning_tracks_the_switch(cx: &mut TestAppContext) {
+    fn gpui_host_framegen_profile_switches_are_independent(cx: &mut TestAppContext) {
         use crate::media::frame_generation::FrameGenerationMode;
 
         let (host, cleanup) = framegen_gpu_menu();
@@ -2000,18 +2003,18 @@ mod interaction_tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             CompanionView::new(Rc::clone(&state), mailbox, window, cx)
         });
-        cx.simulate_resize(gpui::size(px(480.), px(600.)));
-        let performance = cx.update(|window, cx| {
+        cx.simulate_resize(gpui::size(px(480.), px(540.)));
+        let (performance, upscaling) = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let targets = view.read(cx).focus_targets(cx);
             targets[0].handle.focus(window, cx);
             window.draw(cx).clear(cx);
-            targets[1].handle.clone()
+            (targets[1].handle.clone(), targets[2].handle.clone())
         });
-        let check = |cx: &mut VisualTestContext, enabled: bool| {
+        let check = |cx: &mut VisualTestContext, focus: &FocusHandle, fast: bool, upscale: bool| {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
-                assert!(performance.is_focused(window));
+                assert!(focus.is_focused(window));
             });
             let host = state.borrow();
             assert_eq!(host.chrome.popup(), Some(popup));
@@ -2022,12 +2025,15 @@ mod interaction_tests {
                 snapshot.frame_generation.requested,
                 FrameGenerationMode::Off
             );
-            assert_eq!(snapshot.frame_generation.performance, enabled);
+            assert!(snapshot.frame_generation.performance_enabled);
+            assert_eq!(snapshot.frame_generation.performance, fast);
+            assert_eq!(snapshot.frame_generation.upscaling, upscale);
             drop(host);
             assert_visible_in(cx, "frameGenerationNote", "frameGenerationViewport");
+            assert_visible_in(cx, "frameGenerationUpscaling", "frameGenerationViewport");
             let warning = cx.debug_bounds("frameGenerationPerformanceWarning");
-            assert_eq!(warning.is_some(), enabled);
-            if enabled {
+            assert_eq!(warning.is_some(), fast);
+            if fast {
                 assert_visible_in(
                     cx,
                     "frameGenerationPerformanceWarning",
@@ -2036,17 +2042,24 @@ mod interaction_tests {
             }
         };
 
-        cx.simulate_keystrokes("tab");
-        check(cx, false);
+        let click = |cx: &mut VisualTestContext, id| {
+            let center = cx.debug_bounds(id).expect(id).center();
+            cx.simulate_mouse_down(center, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(center, MouseButton::Left, gpui::Modifiers::default());
+        };
+
+        cx.simulate_keystrokes("tab tab");
+        check(cx, &upscaling, false, false);
         activate_with_enter(cx);
-        check(cx, true);
-        let center = cx
-            .debug_bounds("frameGenerationPerformance")
-            .unwrap()
-            .center();
-        cx.simulate_mouse_down(center, gpui::MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(center, gpui::MouseButton::Left, gpui::Modifiers::default());
-        check(cx, false);
+        check(cx, &upscaling, false, true);
+        cx.simulate_keystrokes("shift-tab");
+        check(cx, &performance, false, true);
+        activate_with_enter(cx);
+        check(cx, &performance, true, true);
+        click(cx, "frameGenerationUpscaling");
+        check(cx, &upscaling, true, false);
+        click(cx, "frameGenerationPerformance");
+        check(cx, &performance, false, false);
 
         if let RuntimeCoordinator::Capture(runtime) = &mut state.borrow_mut().runtime {
             cleanup(runtime);
@@ -2065,26 +2078,38 @@ mod interaction_tests {
         });
         // Two GPU rows don't fit in the nested list viewport at this height.
         cx.simulate_resize(gpui::size(px(480.), px(140.)));
-        let (performance, gpu_trigger) = cx.update(|window, cx| {
+        let (performance, upscaling, gpu_trigger) = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let targets = view.read(cx).focus_targets(cx);
-            let [back, performance, gpu_trigger] = targets.as_slice() else {
-                panic!("expected Back, Performance and Vulkan GPU targets");
+            let [back, performance, upscaling, gpu_trigger] = targets.as_slice() else {
+                panic!("expected Back, Performance, Upscaling and Vulkan GPU targets");
             };
             assert!(gpu_trigger.handle.is_rendered(window));
             back.handle.focus(window, cx);
             window.draw(cx).clear(cx);
-            (performance.handle.clone(), gpu_trigger.handle.clone())
+            (
+                performance.handle.clone(),
+                upscaling.handle.clone(),
+                gpu_trigger.handle.clone(),
+            )
         });
 
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            // An ambiguous GPU disables 2×, not the independent performance preference.
+            // An ambiguous GPU disables 2×, not the profile switches.
             assert!(performance.is_focused(window));
         });
         #[cfg(debug_assertions)]
         assert_visible_in(cx, "frameGenerationPerformance", "frameGenerationViewport");
+
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(upscaling.is_focused(window));
+        });
+        #[cfg(debug_assertions)]
+        assert_visible_in(cx, "frameGenerationUpscaling", "frameGenerationViewport");
 
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
@@ -2096,9 +2121,9 @@ mod interaction_tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let targets = view.read(cx).focus_targets(cx);
-            assert_eq!(targets.len(), 5);
+            assert_eq!(targets.len(), 6);
             assert!(gpu_trigger.is_focused(window));
-            assert!(targets[4].handle.is_rendered(window));
+            assert!(targets[5].handle.is_rendered(window));
         });
         #[cfg(debug_assertions)]
         assert_visible_in(cx, "frameGenerationGpuSelector", "frameGenerationViewport");
@@ -2106,7 +2131,7 @@ mod interaction_tests {
         cx.simulate_keystrokes("tab tab");
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert!(view.read(cx).focus_targets(cx)[4].handle.is_focused(window));
+            assert!(view.read(cx).focus_targets(cx)[5].handle.is_focused(window));
         });
         #[cfg(debug_assertions)]
         {
@@ -2120,7 +2145,7 @@ mod interaction_tests {
             window.draw(cx).clear(cx);
             // Selecting a GPU enables the 2x switch, which joins the Tab chain.
             let targets = view.read(cx).focus_targets(cx);
-            assert_eq!(targets.len(), 4);
+            assert_eq!(targets.len(), 5);
             assert!(gpu_trigger.is_focused(window));
             let state = state.borrow();
             assert_eq!(state.chrome.popup(), Some(popup));
@@ -2143,13 +2168,13 @@ mod interaction_tests {
         activate_with_enter(cx);
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert_eq!(view.read(cx).focus_targets(cx).len(), 6);
+            assert_eq!(view.read(cx).focus_targets(cx).len(), 7);
         });
         cx.simulate_keystrokes("escape");
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(gpu_trigger.is_focused(window));
-            assert_eq!(view.read(cx).focus_targets(cx).len(), 4);
+            assert_eq!(view.read(cx).focus_targets(cx).len(), 5);
             assert_eq!(state.borrow().chrome.popup(), Some(popup));
         });
         cx.simulate_keystrokes("escape");
@@ -2213,8 +2238,8 @@ mod interaction_tests {
             } else {
                 assert_eq!(
                     targets.len(),
-                    4,
-                    "expected Back, two switches and Vulkan GPU"
+                    5,
+                    "expected Back, three switches and Vulkan GPU"
                 );
                 1
             };
@@ -2246,6 +2271,13 @@ mod interaction_tests {
                 "accepted toggle must retain focus during reopen"
             );
             assert!(!snapshot.frame_generation.performance_enabled);
+            if !ribbon {
+                assert_eq!(
+                    view.read(cx).focus_targets(cx).len(),
+                    1,
+                    "only Back remains available during reopen"
+                );
+            }
             assert!(
                 view.read(cx)
                     .focus_targets(cx)

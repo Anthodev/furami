@@ -170,7 +170,12 @@ class CandidateCommitTests(unittest.TestCase):
             (repo / 'packaging/media/stack.lock.json').write_text(json.dumps(stack))
             (repo / 'packaging/media/build-apt-closure.json').write_text('{}\n')
             (repo / 'packaging/media/apt-archives.sh').write_text('#!/bin/bash\n')
-            for relative in rife.RECIPE_FILES:
+            # Keep the fixture independent of the allowlist so omitted inputs fail this test.
+            recipe_files = (
+                'CMakeLists.txt', 'README.md', 'build.sh', 'helper.cpp', 'inference.cpp',
+                'inference.h', 'native.comp', 'sources.lock', 'warp.patch', 'yuv.cpp', 'yuv.h',
+            )
+            for relative in recipe_files:
                 if relative != 'sources.lock':
                     (repo / 'packaging/rife' / relative).write_bytes(('recipe ' + relative).encode())
 
@@ -215,7 +220,11 @@ class CandidateCommitTests(unittest.TestCase):
                 (provider / 'licenses' / f'{label}.txt').write_bytes(text.encode())
 
             with patch.object(rife, 'REPO', repo), patch.object(rife, 'RECIPE', repo / 'packaging/rife'):
-                rife.write_provider_manifest(provider)
+                receipt = rife.write_provider_manifest(provider)
+                prefix = 'furami/packaging/rife/'
+                expected = {prefix + name for name in recipe_files}
+                self.assertEqual({name for name in receipt['inputs_sha256'] if name.startswith(prefix)}, expected)
+                self.assertEqual({name for name in rife.material_members() if name.startswith(prefix)}, expected)
 
             media_dir = root / 'media-provider'
             media_dir.mkdir()
@@ -303,7 +312,8 @@ class CandidateCommitTests(unittest.TestCase):
                 result = builder.build(good_args)
             self.assertEqual(result, good_out / 'release')
             self.assertTrue((good_out / 'rife/trust.json').is_file())
-            self.assertTrue((good_out / 'rife' / rife.MATERIALS).is_file())
+            with tarfile.open(good_out / 'rife' / rife.MATERIALS) as archive:
+                self.assertEqual({name for name in archive.getnames() if name.startswith(prefix)}, expected)
             app_cmd = next(cmd for cmd in commands if Path(cmd[1]).name == 'build-app.py')
             self.assertIn('--rife-helper-trust', app_cmd)
             self.assertIn(str(good_out / 'rife/trust.json'), app_cmd)

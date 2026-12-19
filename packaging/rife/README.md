@@ -35,31 +35,50 @@ for RGB conversion and vertical blending. Horizontal resizing checks SSSE3
 separately and has a scalar fallback. Do not set `-mavx2` or `-march=native`
 globally: that would also change the baseline code.
 
-The app sets the filter's `inference_profile` option for each capture.
-In the 64-byte Hello packet, word 14 (zero-based) carries the profile:
-1 for Normal (up to 1280×720), 2 for Performance (up to 854×480). Word 15
-must be zero. An explicit profile takes precedence over the environment.
+## Inference profiles
 
-For qualification and legacy senders only, an omitted option or zero
-selects the old behavior: `FURAMI_RIFE_PERFORMANCE=1` uses 640×360,
-`480` uses 854×480 and anything else uses 1280×720.
+The FFmpeg filter sends `inference_profile` in word 14 (zero-based) of
+the existing 64-byte `HELLO` packet. Word 15 is reserved and must be zero.
 
-The helper chooses the cap before warm-up and preserves the aspect ratio
-with even dimensions. It never enlarges smaller inputs for inference.
-With 1920×1080 capture, Performance runs the model on a padded 864×480
-tensor. Only generated frames are scaled back up. Originals and output
-dimensions do not change.
+| Value | Profile | Inference cap | Multiplier |
+| --- | --- | --- | --- |
+| 0 | `Legacy` | Environment (see below) | ×2 or ×4 |
+| 1 | `Normal` | 1280×720 | ×2 or ×4 |
+| 2 | `Performance` | 854×480 | ×2 or ×4 |
+| 3 | `NormalUpscaled` | 1152×648 | ×2 only |
+| 4 | `PerformanceUpscaled` | 854×480 | ×2 only |
 
-In explicit Normal ×2, the helper keeps the second input's prepared GPU
-tensor between jobs for captures of up to 3,686,400 pixels (2560×1440).
-It reuses the tensor only if the next first input matches a private copy
-of all three YUV planes byte for byte. The copy takes at most 7,372,800
-bytes for 4:2:2. Larger inputs still work without this cache.
+Only an omitted option or zero honors `FURAMI_RIFE_PERFORMANCE`: `1` selects
+640×360, `480` selects 854×480 and anything else selects 1280×720.
+With **Upscaling** off (the default), Furami sends 1 or 2. Turning it on
+selects 3 or 4 according to **Performance mode**. The helper rejects
+profiles 3 and 4 with ×4.
 
-The switch needs a build with the matching helper. Do not replace the helper
+Before warm-up, the helper fits the input within the cap, preserving aspect
+ratio and even dimensions. It never enlarges smaller inputs for inference.
+For 1920×1080 capture, the padded tensors for profiles 3 and 4 measure
+1152×672 and 864×480 respectively. Padding does not change the useful area.
+
+The standard path scales RIFE's `out0` to capture size if needed. Upscaling
+uses RIFE 4.6's accumulated motion vectors (`327`) and mask (`332`) to
+reconstruct the intermediate frame from the original full-resolution YUV
+planes on the GPU. This requires both FP16 and INT8 storage in Vulkan.
+If native reconstruction is unavailable, the helper uses the standard path
+on the same GPU at the selected cap. Neither path changes the original
+frames or output dimensions.
+
+In ×2 profiles 1, 3 and 4, the helper caches the second input's prepared
+GPU tensor for captures of up to 3,686,400 pixels
+(2560×1440). It reuses the tensor only if the next first input matches a
+private copy of all three YUV planes byte for byte. The copy takes at most
+7,372,800 bytes for 4:2:2. Larger inputs still work without this cache.
+
+These profiles need a build with the matching helper. Do not replace the helper
 in an existing installation. The transport admits even dimensions within
 a 256 MiB budget for five worst-case 4:2:2 frame slots.
 This is a memory bound, not a promise of real-time performance for every size.
+
+## Checks
 
 Before signalling `Ready`, the helper runs one synthetic inference at the
 negotiated geometry and multiplier. This uses the startup deadline, not
@@ -72,6 +91,11 @@ RIFE 4.6 weights:
 python3 packaging/rife/test-warmup.py /abs/furami-rife-helper /abs/model VULKAN_UUID
 ```
 
+On a GPU with native reconstruction support, add `--require-native` to
+check both upscaled profiles in 4:2:0 and 4:2:2. The test uses a YUV colour
+that cannot survive a round trip through RGB to distinguish reconstruction
+from the standard fallback.
+
 To check inference geometry and RGB conversion without a GPU, run from
 `packaging/rife/`:
 
@@ -80,6 +104,17 @@ out=$(mktemp -d)
 for test in test-inference-size test-yuv; do
     c++ -std=c++17 -O3 yuv.cpp "$test.cpp" -o "$out/$test" && "$out/$test" || exit 1
 done
+```
+
+To exercise the Vulkan capability checks and compile and inspect the shader
+without a GPU, use the same unpacked ncnn (including glslang) and RIFE
+sources as `build.sh`. From this checkout's `packaging/rife/` directory:
+
+```sh
+out=$(mktemp -d)
+cmake -S . -B "$out" -DFURAMI_RIFE_BUILD_TESTS=ON \
+    -DFURAMI_NCNN_SOURCE=/abs/ncnn -DFURAMI_RIFE_SOURCE=/abs/rife
+cmake --build "$out" --target test-native && "$out/test-native"
 ```
 
 ## Model installation and licensing

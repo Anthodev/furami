@@ -16,8 +16,12 @@ foreach(option IN ITEMS NCNN_SYSTEM_GLSLANG NCNN_SHARED_LIB NCNN_BUILD_TOOLS NCN
 endforeach()
 add_subdirectory("${FURAMI_NCNN_SOURCE}" ncnn EXCLUDE_FROM_ALL)
 
-foreach(shader IN ITEMS warp warp_pack4 warp_pack8 rife_preproc rife_postproc rife_v4_timestep)
-    set(source "${FURAMI_RIFE_SOURCE}/${shader}.comp")
+foreach(shader IN ITEMS warp warp_pack4 warp_pack8 rife_preproc rife_postproc rife_v4_timestep native)
+    if(shader STREQUAL "native")
+        set(source "${CMAKE_CURRENT_SOURCE_DIR}/native.comp")
+    else()
+        set(source "${FURAMI_RIFE_SOURCE}/${shader}.comp")
+    endif()
     set(header "${CMAKE_CURRENT_BINARY_DIR}/${shader}.comp.hex.h")
     set(generator "${FURAMI_RIFE_SOURCE}/generate_shader_comp_header.cmake")
     add_custom_command(OUTPUT "${header}"
@@ -26,6 +30,7 @@ foreach(shader IN ITEMS warp warp_pack4 warp_pack8 rife_preproc rife_postproc ri
         VERBATIM)
     list(APPEND shader_headers "${header}")
 endforeach()
+add_custom_target(rife-shaders DEPENDS ${shader_headers})
 
 # Propagate shader setup failures from the pinned upstream Warp layer.
 set(warp "${CMAKE_CURRENT_BINARY_DIR}/warp.cpp")
@@ -37,12 +42,21 @@ if(NOT patch_status EQUAL 0)
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS warp.patch)
 
-add_executable(furami-rife-helper helper.cpp inference.cpp yuv.cpp "${warp}" ${shader_headers})
-target_include_directories(furami-rife-helper PRIVATE "${FURAMI_RIFE_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}")
-target_compile_features(furami-rife-helper PRIVATE cxx_std_17)
-target_compile_options(furami-rife-helper PRIVATE -ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=. -ffile-prefix-map=${FURAMI_RIFE_SOURCE}=rife)
-# Link the GNU runtime dynamically everywhere (single behavior for every
-# build path). ncnn and glslang remain compiled into the helper ELF;
-# libstdc++.so.6/libgcc_s.so.1 are declared host runtime deps alongside
-# libvulkan.so.1 by the packaging trust contract.
-target_link_libraries(furami-rife-helper PRIVATE ncnn)
+function(add_rife_executable target main)
+    add_executable(${target} ${main} inference.cpp yuv.cpp "${warp}")
+    add_dependencies(${target} rife-shaders)
+    target_include_directories(${target} PRIVATE "${FURAMI_RIFE_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_features(${target} PRIVATE cxx_std_17)
+    target_compile_options(${target} PRIVATE -ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=. -ffile-prefix-map=${FURAMI_RIFE_SOURCE}=rife)
+    # Link the GNU runtime dynamically everywhere (single behavior for every
+    # build path). ncnn and glslang remain compiled into the helper ELF;
+    # libstdc++.so.6/libgcc_s.so.1 are declared host runtime deps alongside
+    # libvulkan.so.1 by the packaging trust contract.
+    target_link_libraries(${target} PRIVATE ncnn)
+endfunction()
+
+add_rife_executable(furami-rife-helper helper.cpp)
+if(FURAMI_RIFE_BUILD_TESTS)
+    add_rife_executable(test-native test-native.cpp)
+    target_include_directories(test-native PRIVATE "${FURAMI_NCNN_SOURCE}/glslang")
+endif()
