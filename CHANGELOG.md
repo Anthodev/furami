@@ -2,9 +2,23 @@
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-19
+
 ### Features
 
-- feat(audio): make the native PipeWire bridge the default audio backend. Audio now uses the bundled native PipeWire helper by default, avoiding a backend switch when capture opens. The persistent Legacy audio (pw-loopback) option in Settings → Audio keeps the previous transport available; restart Furami to apply it.
+- feat(framegen): add per-card Upscaling for RIFE 2x ([fe9c80e8](https://github.com/Anthodev/furami/commit/fe9c80e840cabd6c9d774bf76a0dfed03df8134f)). **Upscaling** is off by default. Turn it on to reconstruct generated frames from the full-size originals using RIFE’s motion estimates. This lowers the Normal inference limit from 1280×720 to 1152×648 and keeps Performance at 854×480. If the GPU lacks either FP16 or INT8 storage in Vulkan, Furami falls back to conventional scaling. Capture and output resolutions stay the same.
+- feat(framegen): add per-card Performance mode and improve pacing ([e075f67b](https://github.com/Anthodev/furami/commit/e075f67bb5ef70746f1029a45b940040d0542d0f)). **Performance mode** reduces GPU work by limiting RIFE inference to 854×480, which can soften generated frames. Furami remembers Performance mode and Upscaling independently for each capture card, even when **2×** is off. Improved pacing prioritizes original frames when a generated frame runs late.
+- feat(audio): make the native PipeWire bridge the default audio backend ([7855f802](https://github.com/Anthodev/furami/commit/7855f8027bcd635b297e17aebad36069b139865b)). Audio now uses the bundled native PipeWire helper by default, avoiding a backend switch when capture opens. The persistent Legacy audio (pw-loopback) option in Settings → Audio keeps the previous transport available; restart Furami to apply it.
+
+### Performance
+
+- perf(framegen): reuse prepared RIFE inputs in Normal 2x mode ([c62aeb1d](https://github.com/Anthodev/furami/commit/c62aeb1db56820db29b20d83f30c9f5fdd27c9f2)). Normal **2×** now reuses the prepared GPU input from the previous frame pair instead of preparing it again, reducing GPU work for captures up to 2560×1440; larger captures keep working without this reuse.
+
+### Fixes
+
+- fix(ui): respect Hyprland scaling on XWayland at startup ([a7a4b9e6](https://github.com/Anthodev/furami/commit/a7a4b9e6e1f8c32226c54daf4f03aa77b8c8b9ea)). Furami now starts at the right interface scale under Hyprland/XWayland: it uses the focused monitor's scale when `xwayland:force_zero_scaling` is enabled, and otherwise renders at 1× and lets Hyprland scale the window. KDE Plasma X11 defaults and explicit `GPUI_X11_SCALE_FACTOR` overrides are preserved; restart Furami to apply a scale change.
+
+Full changelog: [v2.6.0...v2.7.0](https://github.com/Anthodev/furami/compare/v2.6.0...v2.7.0)
 
 ## [2.6.0] - 2026-12-18
 
