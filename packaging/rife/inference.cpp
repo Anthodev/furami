@@ -81,14 +81,22 @@ struct Inference::Impl {
     ncnn::Pipeline pre, post, time;
     ncnn::VkAllocator* const blob;
     ncnn::VkAllocator* const staging;
+    const std::size_t cache_bytes;
+    std::vector<uint8_t> previous_yuv;
+    ncnn::VkMat previous_b;
 
     Impl(const ncnn::VulkanDevice& device, Layout layout)
         : gpu(device), converter(layout), size(converter.inference_size()),
           padded{(size.width + 31) & ~31, (size.height + 31) & ~31}, rgb(size.pixels() * 3),
           pre(&gpu), post(&gpu), time(&gpu), blob(gpu.acquire_blob_allocator()),
-          staging(gpu.acquire_staging_allocator()) {}
+          staging(gpu.acquire_staging_allocator()),
+          // Even when inference is downscaled, the private YUV copy is full
+          // resolution. Cap it at 7,372,800 bytes for the largest format (4:2:2).
+          cache_bytes(layout.inference_profile == InferenceProfile::Normal &&
+                      layout.size.pixels() <= 2560u * 1440u ? layout.bytes() : 0) {}
 
     ~Impl() {
+        previous_b.release();
         if (blob)
             gpu.reclaim_blob_allocator(blob);
         if (staging)
@@ -208,9 +216,25 @@ struct Inference::Impl {
         opt.workspace_vkallocator = blob;
         opt.staging_vkallocator = staging;
         ncnn::VkMat a, b;
+        // The synthetic warm-up passes the same slot twice. Real slots are
+        // overwritten between jobs; only their full YUV contents identify A.
+        const bool cache = cache_bytes && multiplier == 2 && first != second;
+        std::vector<uint8_t> snapshot;
+        snapshot.swap(previous_yuv);
+        if (cache && !previous_b.empty() && snapshot.size() == cache_bytes &&
+            std::memcmp(first, snapshot.data(), cache_bytes) == 0)
+            a = previous_b;
+        previous_b.release();
+
+        // Reuse the private buffer, not the shared slot, as the source for B.
+        // On failure both the snapshot and the tensors die with this job.
+        if (cache) {
+            snapshot.assign(second, second + cache_bytes);
+            second = snapshot.data();
+        }
         {
             ncnn::VkCompute cmd(&gpu);
-            if (!prepare(cmd, opt, first, a) || !prepare(cmd, opt, second, b) ||
+            if ((a.empty() && !prepare(cmd, opt, first, a)) || !prepare(cmd, opt, second, b) ||
                 !render(cmd, opt, a, b, 1.f / multiplier, output[0]))
                 return false;
         }
@@ -218,6 +242,10 @@ struct Inference::Impl {
             ncnn::VkCompute cmd(&gpu);
             if (!render(cmd, opt, a, b, float(i) / multiplier, output[i - 1]))
                 return false;
+        }
+        if (cache) {
+            previous_yuv.swap(snapshot);
+            previous_b = b;
         }
         return true;
     }

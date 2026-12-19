@@ -50,6 +50,12 @@ With 1920×1080 capture, Performance runs the model on a padded 864×480
 tensor. Only generated frames are scaled back up. Originals and output
 dimensions do not change.
 
+In explicit Normal ×2, the helper keeps the second input's prepared GPU
+tensor between jobs for captures of up to 3,686,400 pixels (2560×1440).
+It reuses the tensor only if the next first input matches a private copy
+of all three YUV planes byte for byte. The copy takes at most 7,372,800
+bytes for 4:2:2. Larger inputs still work without this cache.
+
 The switch needs a build with the matching helper. Do not replace the helper
 in an existing installation. The transport admits even dimensions within
 a 256 MiB budget for five worst-case 4:2:2 frame slots.
