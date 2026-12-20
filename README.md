@@ -115,7 +115,9 @@ With **Upscaling** off, Furami scales each generated frame to the capture size i
 
 Furami saves the switches independently per capture card, even when **2×** is off. Restoring them does not enable **2×**. Changing either switch while **2×** is on briefly reopens the last verified capture.
 
-For 30 fps games on lower-end PCs, we strongly recommend **1280×720 capture at 30 fps**. With **2×**, that targets **720p at 60 fps**. Higher resolutions or rates can cause stutter or make **2×** turn off. This is a recommendation, not an output cap.
+For 30 fps games on a modest PC, or if playback stutters, lower the capture directly in Furami: use the **Resolution** and **Framerate** selectors to pick a lighter mode offered by your capture card, for example **1280×720 at 30 fps**. With **2×**, a compatible stream targets up to **60 fps**; this is not guaranteed. If it still stutters, try **Performance mode** to reduce GPU load — generated frames may look softer. As a last resort, select **Off** to return to the native preview, the most responsive option. Higher resolutions or rates can cause stutter or make **2×** turn off. This is a recommendation, not an output cap.
+
+In one laptop test on a Framework 13 Pro (Intel Core Ultra X7 358H), **2×** with Performance mode was stable only at 720p30 with the laptop power profile set to Performance. This is an observed result, not a benchmark or guarantee.
 
 ### Video latency by mode
 
