@@ -242,6 +242,9 @@ nav a:hover, .text-link:hover, #preview a:hover .zoom { color: var(--blue); }
 }
 .laptop h3, .footprint h3 { display: flex; align-items: center; gap: 12px; }
 .laptop svg, .footprint svg { color: var(--blue); }
+.footprint ul { margin-top: 12px; padding-left: 1.15em; }
+.footprint li { margin-top: 6px; }
+.footprint li::marker { color: var(--blue); }
 code { font: .9em ui-monospace, monospace; color: var(--ink); }
 .setup { background: var(--panel); text-align: center; padding-block: var(--space); border-block: 1px solid var(--line); }
 .path { padding: 0; list-style: none; margin-top: 50px; }
