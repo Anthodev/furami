@@ -258,6 +258,8 @@ pub(crate) struct StopFlag {
     state: AtomicU8,
     reason: Mutex<Option<MediaError>>,
     audio_cancel: Arc<AtomicBool>,
+    // Latch before enqueue: a pause can be behind a slow control reply.
+    pause_requested: AtomicBool,
     output: Mutex<Option<OutputPlan>>,
 }
 impl StopFlag {
@@ -266,6 +268,7 @@ impl StopFlag {
             state: AtomicU8::new(0),
             reason: Mutex::new(None),
             audio_cancel: Arc::new(AtomicBool::new(false)),
+            pause_requested: AtomicBool::new(false),
             output: Mutex::new(None),
         }
     }
@@ -400,7 +403,8 @@ pub(crate) enum BackendEvent {
     Diagnostics(Box<RuntimeMediaObservation>),
     FrameGenerationSample {
         epoch: u64,
-        sample: FrameGenerationSample,
+        requested_at: Instant,
+        sample: Option<FrameGenerationSample>,
     },
     FrameGenerationDiscontinuity,
     FrameGenerationResetFailed {
@@ -412,6 +416,13 @@ pub(crate) enum BackendEvent {
         outcome: Result<(), AudioError>,
     },
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CatchUp {
+    Hold,
+    Start,
+    Cancel,
+}
+
 pub(crate) trait OwnerBackend {
     fn initialize(&mut self, token: SurfaceToken, stop: &StopFlag) -> Result<(), MediaError>;
     fn submit(&mut self, id: RequestId, command: BackendCommand) -> Result<(), MediaError>;
@@ -423,7 +434,15 @@ pub(crate) trait OwnerBackend {
     fn frame_generation_rate(&self) -> Option<crate::domain::capture::FrameRate> {
         None
     }
-    fn refresh_frame_generation(&mut self, _epoch: u64) {}
+    /// False if this poll could not be submitted (including a missed reply).
+    fn refresh_frame_generation(&mut self, _epoch: u64) -> bool {
+        false
+    }
+    /// Drive the optional speed pulse without taking the intent slot. The
+    /// next deadline, if any, shortens the owner's usual idle wait.
+    fn catch_up(&mut self, _now: Instant, _action: CatchUp) -> Result<Option<Instant>, MediaError> {
+        Ok(None)
+    }
     fn audio_status(&self) -> AudioAvailability {
         AudioAvailability::Disabled
     }
@@ -852,6 +871,11 @@ impl OwnerEndpoint {
             }
             command => command,
         };
+        if matches!(command, PlaybackIntent::SetPaused { .. }) {
+            self.stop_flag
+                .pause_requested
+                .store(true, Ordering::Release);
+        }
         match self.commands.try_send(command) {
             Ok(()) => {
                 self.thread.unpark();
@@ -1119,12 +1143,20 @@ fn run_owner<B: OwnerBackend>(
     let mut readiness_started = Some(Instant::now());
     let mut pending = Some((id, InFlight::LoadInput));
     let mut qualification_reset_failure = None;
+    // Finite qualification inputs can also report Live and synthesis.
+    let live_generation = input.capture().is_some()
+        && snapshot.playback == InitialPlayback::Live
+        && frame_generation.is_some();
     loop {
         if stop.is_set() {
             return stop.outcome();
         }
+        if live_generation && stop.pause_requested.load(Ordering::Acquire) {
+            backend.catch_up(Instant::now(), CatchUp::Cancel)?;
+        }
         // Output loss must not wait behind a slow video load/pause readback.
         let output = stop.output.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let output_idle = output.is_none();
         if let Some(output) = output {
             if stop.is_set() {
                 return stop.outcome();
@@ -1226,6 +1258,7 @@ fn run_owner<B: OwnerBackend>(
                 }
             }
         }
+        let lane_idle = output_idle && pending.is_none();
         let previous_frame_generation = snapshot.frame_generation;
         let mut drained = false;
         for _ in 0..64 {
@@ -1298,6 +1331,9 @@ fn run_owner<B: OwnerBackend>(
                 }
                 BackendEvent::PlaybackRestart | BackendEvent::VideoReconfig => {
                     let started = matches!(event, BackendEvent::PlaybackRestart);
+                    if started && let Some(telemetry) = &mut frame_generation {
+                        telemetry.interrupt_catch_up();
+                    }
                     if !started && let Some(telemetry) = &mut frame_generation {
                         telemetry.invalidate(true);
                         if !matches!(
@@ -1328,6 +1364,11 @@ fn run_owner<B: OwnerBackend>(
                 }
                 BackendEvent::PauseObserved(observation) => {
                     if record_pause(snapshot, observation, pending.as_ref())? {
+                        if observation.paused
+                            && let Some(telemetry) = &mut frame_generation
+                        {
+                            telemetry.interrupt_catch_up();
+                        }
                         publish(latest, snapshot);
                     }
                 }
@@ -1341,9 +1382,13 @@ fn run_owner<B: OwnerBackend>(
                         publish(latest, snapshot);
                     }
                 }
-                BackendEvent::FrameGenerationSample { epoch, sample } => {
+                BackendEvent::FrameGenerationSample {
+                    epoch,
+                    requested_at,
+                    sample,
+                } => {
                     if let Some(telemetry) = &mut frame_generation {
-                        telemetry.observe(epoch, sample, Instant::now());
+                        telemetry.observe_requested(epoch, sample, requested_at, Instant::now());
                     }
                 }
                 BackendEvent::FrameGenerationDiscontinuity => {
@@ -1473,6 +1518,7 @@ fn run_owner<B: OwnerBackend>(
                 format!("mpv frame generation reset failed: {error}"),
             ));
         }
+        let mut wake_at = None;
         if let Some(telemetry) = &mut frame_generation {
             let now = Instant::now();
             snapshot.frame_generation = if applied_health_revoked || snapshot.stream_ended.is_some()
@@ -1483,8 +1529,9 @@ fn run_owner<B: OwnerBackend>(
                     && snapshot.pause.is_some_and(|pause| !pause.paused)
                     && !matches!(pending, Some((_, InFlight::SetPaused { .. })))
                     && let Some(epoch) = telemetry.poll(now)
+                    && !backend.refresh_frame_generation(epoch)
                 {
-                    backend.refresh_frame_generation(epoch);
+                    telemetry.observe_requested(epoch, None, now, now);
                 }
                 telemetry.status(now)
             } else {
@@ -1492,6 +1539,19 @@ fn run_owner<B: OwnerBackend>(
                 // filter-only evidence ahead of queued native health events.
                 snapshot.frame_generation
             };
+            if live_generation {
+                let action = if stop.is_set()
+                    || stop.pause_requested.load(Ordering::Acquire)
+                    || snapshot.readiness != Some(OpenReadiness::Live)
+                    || snapshot.pause.is_none_or(|pause| pause.paused)
+                    || snapshot.frame_generation != FrameGenerationStatus::Generating
+                {
+                    CatchUp::Cancel
+                } else {
+                    telemetry.catch_up(now, drained && lane_idle)
+                };
+                wake_at = backend.catch_up(now, action)?;
+            }
         }
         if snapshot.readiness != previous_readiness
             || snapshot.frame_generation != previous_frame_generation
@@ -1500,13 +1560,17 @@ fn run_owner<B: OwnerBackend>(
         }
         // Yield even when the bounded native batch had no NONE. A hostile event
         // stream must not turn deadline observation into an owner busy loop.
-        thread::park_timeout(Duration::from_millis(10));
+        let idle = Duration::from_millis(10);
+        thread::park_timeout(wake_at.map_or(idle, |at| {
+            idle.min(at.saturating_duration_since(Instant::now()))
+        }));
     }
 }
 
 const OPEN_READINESS_DEADLINE: Duration = Duration::from_secs(10);
 
 const FRAME_GENERATION_POLL: Duration = Duration::from_millis(250);
+const CATCH_UP_MAX_GAP: Duration = FRAME_GENERATION_POLL.saturating_mul(2);
 const FRAME_GENERATION_ATTESTATION: Duration = Duration::from_secs(2);
 const FRAME_GENERATION_ACTIVITY: Duration = Duration::from_secs(1);
 const FRAME_GENERATION_RESET_ERROR: &str = "frame_generation_reset";
@@ -1574,6 +1638,10 @@ struct FrameGenerationTelemetry {
     poll_at: Option<Instant>,
     live_since: Option<Instant>,
     activity: Option<Instant>,
+    // First and latest consecutive advancing poll, independent of UI activity.
+    progress: Option<(Instant, Instant)>,
+    poll_pending: bool,
+    interrupted: bool,
     counts: Option<(u64, u64)>,
     needs_baseline: bool,
     require_advance: bool,
@@ -1589,6 +1657,9 @@ impl FrameGenerationTelemetry {
             poll_at: None,
             live_since: None,
             activity: None,
+            progress: None,
+            poll_pending: false,
+            interrupted: false,
             counts: None,
             needs_baseline: false,
             require_advance: false,
@@ -1602,12 +1673,19 @@ impl FrameGenerationTelemetry {
         }
     }
 
+    fn interrupt_catch_up(&mut self) {
+        self.interrupted |= self.live_since.is_some();
+        self.progress = None;
+    }
+
     fn invalidate(&mut self, graph_changed: bool) {
+        self.interrupt_catch_up();
         self.epoch += 1;
         self.require_advance |= self.live_since.is_some();
         self.needs_baseline = self.require_advance;
         self.live_since = None;
         self.poll_at = None;
+        self.poll_pending = false;
         self.attested = false;
         self.activity = None;
         if graph_changed {
@@ -1625,6 +1703,7 @@ impl FrameGenerationTelemetry {
             return None;
         }
         self.poll_at = Some(now + FRAME_GENERATION_POLL);
+        self.poll_pending = true;
         Some(self.epoch)
     }
 
@@ -1634,10 +1713,24 @@ impl FrameGenerationTelemetry {
         })
     }
 
+    #[cfg(test)]
     fn observe(&mut self, epoch: u64, sample: FrameGenerationSample, now: Instant) {
+        self.observe_requested(epoch, Some(sample), now, now);
+    }
+
+    fn observe_requested(
+        &mut self,
+        epoch: u64,
+        sample: Option<FrameGenerationSample>,
+        requested_at: Instant,
+        now: Instant,
+    ) {
         if epoch != self.epoch || self.failed.is_some() || (!self.attested && self.expired(now)) {
             return;
         }
+        self.poll_pending = false;
+        let previous = self.progress.take();
+        let Some(sample) = sample else { return };
         if self.live_since.is_none() {
             // Accept the first current-epoch record as a baseline even before
             // the explicit live timer starts; without this, no sample could
@@ -1658,6 +1751,9 @@ impl FrameGenerationTelemetry {
             }
             None => false,
         };
+        let originals = self
+            .counts
+            .is_some_and(|(originals, _)| sample.originals > originals);
         let generated = self
             .counts
             .is_some_and(|(_, generated)| sample.generated > generated);
@@ -1675,8 +1771,47 @@ impl FrameGenerationTelemetry {
         self.attested = true;
         match sample.state {
             FrameGenerationSampleState::Failed(reason) => self.failed = Some(reason),
-            FrameGenerationSampleState::Generating if generated => self.activity = Some(now),
+            FrameGenerationSampleState::Generating if generated => {
+                self.activity = Some(now);
+                if originals
+                    && sample.generated <= sample.originals
+                    && now.saturating_duration_since(requested_at) < CATCH_UP_MAX_GAP
+                {
+                    // Date evidence from submission, not the arrival of a
+                    // possibly delayed reply. Never bridge a missing poll.
+                    let since = previous
+                        .filter(|&(_, last)| {
+                            requested_at > last
+                                && now.saturating_duration_since(last) < CATCH_UP_MAX_GAP
+                        })
+                        .map_or(requested_at, |(since, _)| since);
+                    self.progress = Some((since, requested_at));
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn catch_up(&self, now: Instant, idle: bool) -> CatchUp {
+        let Some((since, last)) = self.progress else {
+            return CatchUp::Cancel;
+        };
+        if self.interrupted
+            || self.failed.is_some()
+            || now.saturating_duration_since(last) >= CATCH_UP_MAX_GAP
+            || last.saturating_duration_since(since) < Duration::from_secs(4)
+        {
+            return CatchUp::Cancel;
+        }
+        if idle
+            && !self.poll_pending
+            && self
+                .live_since
+                .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(10))
+        {
+            CatchUp::Start
+        } else {
+            CatchUp::Hold
         }
     }
 
@@ -2281,8 +2416,9 @@ pub(crate) mod test_support {
             self.frame_generation_rate
         }
 
-        fn refresh_frame_generation(&mut self, _epoch: u64) {
+        fn refresh_frame_generation(&mut self, _epoch: u64) -> bool {
             self.refresh_frame_generation_count += 1;
+            true
         }
         fn shutdown(&mut self) -> Result<(), MediaError> {
             let _ = self.shutdown_started.send(());
@@ -2394,6 +2530,159 @@ mod tests {
             now,
         );
         assert_eq!(telemetry.status(now), status);
+    }
+
+    fn live_telemetry(start: Instant) -> FrameGenerationTelemetry {
+        let mut telemetry =
+            FrameGenerationTelemetry::new(crate::domain::capture::FrameRate::new(60, 1).unwrap());
+        telemetry.poll(start);
+        telemetry.observe(
+            0,
+            FrameGenerationSample::parse(c"v1:waiting:2:0").unwrap(),
+            start,
+        );
+        telemetry
+    }
+
+    fn progress(telemetry: &mut FrameGenerationTelemetry, at: Instant) {
+        let (originals, generated) = telemetry.counts.unwrap_or_default();
+        telemetry.observe(
+            telemetry.epoch,
+            FrameGenerationSample {
+                state: FrameGenerationSampleState::Generating,
+                originals: originals + 2,
+                generated: generated + 1,
+            },
+            at,
+        );
+    }
+
+    fn stable_until(telemetry: &mut FrameGenerationTelemetry, end: Instant) {
+        for tick in (0..=16).rev() {
+            progress(telemetry, end - tick * FRAME_GENERATION_POLL);
+        }
+    }
+
+    #[test]
+    fn catch_up_needs_ten_seconds_live_and_four_seconds_synthesis_even_when_late() {
+        let start = Instant::now();
+        let now = start + Duration::from_secs(10);
+        let mut telemetry = live_telemetry(start);
+        progress(&mut telemetry, now);
+        assert_ne!(telemetry.catch_up(now, true), CatchUp::Start);
+        for tick in 1..16 {
+            let at = now + tick * FRAME_GENERATION_POLL;
+            progress(&mut telemetry, at);
+            assert_ne!(telemetry.catch_up(at, true), CatchUp::Start);
+        }
+        let ready = now + Duration::from_secs(4);
+        assert_ne!(telemetry.catch_up(ready, true), CatchUp::Start);
+        progress(&mut telemetry, ready);
+        assert_eq!(telemetry.catch_up(ready, false), CatchUp::Hold);
+        assert_eq!(telemetry.catch_up(ready, true), CatchUp::Start);
+
+        let mut reopened = live_telemetry(ready);
+        let early = ready + Duration::from_secs(10) - Duration::from_millis(1);
+        stable_until(&mut reopened, early);
+        assert_eq!(reopened.catch_up(early, true), CatchUp::Hold);
+        assert_eq!(
+            reopened.catch_up(ready + Duration::from_secs(10), true),
+            CatchUp::Start
+        );
+    }
+
+    #[test]
+    fn catch_up_loses_stability_on_gaps_stalls_and_invalid_counters_without_changing_ui() {
+        let start = Instant::now();
+        let now = start + Duration::from_secs(10);
+        for record in [
+            c"v1:waiting:38:18",
+            c"v1:generating:36:18",
+            c"v1:generating:38:17",
+            c"v1:generating:35:16",
+            c"v1:generating:38:39",
+        ] {
+            let mut telemetry = live_telemetry(start);
+            stable_until(&mut telemetry, now);
+            assert_eq!(telemetry.catch_up(now, true), CatchUp::Start);
+            let at = now + FRAME_GENERATION_POLL;
+            telemetry.observe(0, FrameGenerationSample::parse(record).unwrap(), at);
+            assert_eq!(telemetry.status(at), FrameGenerationStatus::Generating);
+            assert_eq!(telemetry.catch_up(at, true), CatchUp::Cancel);
+            progress(&mut telemetry, at + FRAME_GENERATION_POLL);
+            assert_ne!(
+                telemetry.catch_up(at + FRAME_GENERATION_POLL, true),
+                CatchUp::Start
+            );
+        }
+        let mut telemetry = live_telemetry(start);
+        stable_until(&mut telemetry, now);
+        let gap = now + 2 * FRAME_GENERATION_POLL;
+        assert_eq!(telemetry.catch_up(gap, true), CatchUp::Cancel);
+        progress(&mut telemetry, gap);
+        assert_ne!(telemetry.catch_up(gap, true), CatchUp::Start);
+        stable_until(&mut telemetry, gap + Duration::from_secs(5));
+        assert_eq!(
+            telemetry.catch_up(gap + Duration::from_secs(5), true),
+            CatchUp::Start
+        );
+    }
+
+    #[test]
+    fn catch_up_missing_current_reply_breaks_stability_but_stale_epochs_do_not() {
+        let start = Instant::now();
+        let now = start + Duration::from_secs(10);
+        let mut telemetry = live_telemetry(start);
+        stable_until(&mut telemetry, now);
+        let at = now + FRAME_GENERATION_POLL;
+        telemetry.observe_requested(1, None, at, at);
+        assert_eq!(telemetry.catch_up(at, true), CatchUp::Start);
+        assert_eq!(telemetry.poll(at), Some(0));
+        assert_eq!(telemetry.catch_up(at, true), CatchUp::Hold);
+        telemetry.observe_requested(1, None, at, at);
+        assert_eq!(telemetry.catch_up(at, true), CatchUp::Hold);
+        telemetry.observe_requested(0, None, at, at);
+        assert_eq!(telemetry.catch_up(at, true), CatchUp::Cancel);
+        assert_eq!(telemetry.status(at), FrameGenerationStatus::Generating);
+        progress(&mut telemetry, at + FRAME_GENERATION_POLL);
+        assert_eq!(
+            telemetry.catch_up(at + FRAME_GENERATION_POLL, true),
+            CatchUp::Cancel
+        );
+        let later = at + Duration::from_secs(5);
+        stable_until(&mut telemetry, later);
+        assert_eq!(telemetry.catch_up(later, true), CatchUp::Start);
+        telemetry.observe(
+            0,
+            FrameGenerationSample::parse(c"v1:failed:200:100").unwrap(),
+            later,
+        );
+        assert_eq!(telemetry.catch_up(later, true), CatchUp::Cancel);
+    }
+
+    #[test]
+    fn catch_up_expired_polls_pauses_and_graph_changes_never_rearm() {
+        let start = Instant::now();
+        let now = start + Duration::from_secs(10);
+        let sample = |text| FrameGenerationSample::parse(text).unwrap();
+        for graph_changed in [false, true] {
+            let mut telemetry = live_telemetry(start);
+            telemetry.observe_requested(0, Some(sample(c"v1:generating:4:2")), start, now);
+            assert_eq!(telemetry.catch_up(now, true), CatchUp::Cancel);
+            stable_until(&mut telemetry, now + Duration::from_secs(5));
+            let now = now + Duration::from_secs(5);
+            assert_eq!(telemetry.catch_up(now, true), CatchUp::Start);
+            telemetry.invalidate(graph_changed);
+            assert_eq!(telemetry.catch_up(now, true), CatchUp::Cancel);
+            telemetry.poll(now);
+            telemetry.observe(0, sample(c"v1:generating:200:100"), now);
+            progress(&mut telemetry, now);
+            progress(&mut telemetry, now);
+            let later = now + Duration::from_secs(10);
+            stable_until(&mut telemetry, later);
+            assert_eq!(telemetry.status(later), FrameGenerationStatus::Generating);
+            assert_eq!(telemetry.catch_up(later, true), CatchUp::Cancel);
+        }
     }
 
     #[test]
@@ -2604,7 +2893,14 @@ mod tests {
     #[test]
     fn treatment_pending_keeps_discrete_slot_until_exact_settled_result_not_command_reply() {
         let (mut owner, driver, id, key) = start_treatment();
+        assert_eq!(
+            owner.submit(Generation::new(2).unwrap(), pause_intent()),
+            SubmitStatus::StaleGeneration
+        );
+        assert!(!owner.stop_flag.pause_requested.load(Ordering::Acquire));
         owner.submit(generation(), pause_intent());
+        // Speed cancellation cannot wait for the treatment to release the FIFO.
+        assert!(owner.stop_flag.pause_requested.load(Ordering::Acquire));
         driver.send(BackendEvent::CommandReply {
             id: id.get(),
             error: -12,

@@ -1,9 +1,9 @@
 //! Minimal mpv 0.41.0/client 2.5 ABI. Every handle stays on its creating thread.
 
 use super::controller::{
-    BackendCommand, BackendEvent, BackendObservation, BackendUnavailable, FrameGenerationSample,
-    MediaError, OwnerBackend, PauseObservation, PreparedTreatments, RequestId,
-    RuntimeMediaObservation, StopFlag, SurfaceToken,
+    BackendCommand, BackendEvent, BackendObservation, BackendUnavailable, CatchUp,
+    FrameGenerationSample, MediaError, OwnerBackend, PauseObservation, PreparedTreatments,
+    RequestId, RuntimeMediaObservation, StopFlag, SurfaceToken,
 };
 use super::frame_generation::{FrameGenerationMode, FrameGenerationPlan};
 use super::loopback::{
@@ -35,6 +35,11 @@ use std::{
     thread::{self, Thread},
 };
 
+#[path = "catch_up.rs"]
+mod catch_up;
+#[cfg(test)]
+#[path = "catch_up_tests.rs"]
+mod catch_up_tests;
 #[path = "treatment.rs"]
 mod treatment;
 use std::collections::VecDeque;
@@ -685,7 +690,7 @@ enum Pending {
         expected: bool,
     },
     Metadata(usize),
-    FrameGenerationMetadata(u64),
+    FrameGenerationMetadata(u64, Instant),
     RifeDropCount(RifeDropCounter),
     FrameGenerationReset {
         owner: u64,
@@ -723,7 +728,7 @@ impl Pending {
             Self::Pause | Self::PauseRead { .. } | Self::RendererPause { .. } => c"pause",
             Self::Metadata(0) => c"video-params",
             Self::Metadata(_) => c"container-fps",
-            Self::FrameGenerationMetadata(_) => FRAME_GENERATION_METADATA,
+            Self::FrameGenerationMetadata(..) => FRAME_GENERATION_METADATA,
             Self::RifeDropCount(counter) => counter.property(),
             Self::RendererRead { property, .. } => super::render_catalog::native_name(property),
             Self::Diagnostic { field, .. } => field.property(),
@@ -806,6 +811,7 @@ pub(crate) struct MpvBackend {
     input: BackendInput,
     nominal_rate_source: Source,
     frame_generation: Option<FrameGenerationPlan>,
+    pulse: catch_up::Pulse,
     rife_live_trace: Option<RifeLiveTrace>,
     audio: AudioSelection,
     audio_backend: super::loopback::AudioBackend,
@@ -922,6 +928,7 @@ impl MpvBackend {
             input,
             nominal_rate_source: Source::MpvContainerFps,
             frame_generation: None,
+            pulse: catch_up::Pulse::Ready,
             rife_live_trace: None,
             audio,
             audio_backend: Default::default(),
@@ -1060,16 +1067,19 @@ impl MpvBackend {
         Ok(self.last_internal)
     }
     fn get(&mut self, name: &'static CStr, pending: Pending) -> Result<(), MediaError> {
+        let id = self.send_get(name)?;
+        self.pending.push((id, pending));
+        Ok(())
+    }
+    fn send_get(&mut self, name: &'static CStr) -> Result<u64, MediaError> {
         let id = self.next_internal()?;
         #[cfg(test)]
         if let Some(requests) = &mut self.property_requests {
             requests.push((id, name, None));
-            self.pending.push((id, pending));
-            return Ok(());
+            return Ok(id);
         }
         self.handle()?.get_async(id, name)?;
-        self.pending.push((id, pending));
-        Ok(())
+        Ok(id)
     }
     fn set(
         &mut self,
@@ -1077,16 +1087,19 @@ impl MpvBackend {
         value: &NodeValue,
         pending: Pending,
     ) -> Result<(), MediaError> {
+        let id = self.send_set(name, value)?;
+        self.pending.push((id, pending));
+        Ok(())
+    }
+    fn send_set(&mut self, name: &'static CStr, value: &NodeValue) -> Result<u64, MediaError> {
         let id = self.next_internal()?;
         #[cfg(test)]
         if let Some(requests) = &mut self.property_requests {
             requests.push((id, name, Some(value.clone())));
-            self.pending.push((id, pending));
-            return Ok(());
+            return Ok(id);
         }
         self.handle()?.set_async(id, name, value)?;
-        self.pending.push((id, pending));
-        Ok(())
+        Ok(id)
     }
     fn clear_diagnostics(&mut self) {
         self.diagnostics = None;
@@ -1846,7 +1859,7 @@ impl MpvBackend {
             | Pending::RendererSet { .. }
             | Pending::RendererPause { .. }
             | Pending::Diagnostic { .. }
-            | Pending::FrameGenerationMetadata(_)
+            | Pending::FrameGenerationMetadata(..)
             | Pending::RifeDropCount(_)
             | Pending::FrameGenerationReset { .. } => {
                 unreachable!("specialized reply handled before generic dispatch")
@@ -2060,10 +2073,15 @@ impl MpvBackend {
                 self.record_rife_drop_count(counter, count);
                 return Ok(BackendEvent::Other);
             }
-            Pending::FrameGenerationMetadata(epoch) => {
+            Pending::FrameGenerationMetadata(epoch, requested_at) => {
                 self.pending.swap_remove(index);
-                // SAFETY: Caller supplies the active property reply payload.
-                return Ok(unsafe { self.frame_generation_metadata(epoch, error, data) });
+                // Even a missing sample must break the current stability run.
+                return Ok(BackendEvent::FrameGenerationSample {
+                    epoch,
+                    requested_at,
+                    // SAFETY: Caller supplies the active property reply payload.
+                    sample: unsafe { self.frame_generation_metadata(error, data) },
+                });
             }
             // A SET or COMMAND cookie cannot own a GET payload.
             Pending::RendererSet { .. } | Pending::FrameGenerationReset { .. } => {
@@ -2086,13 +2104,12 @@ impl MpvBackend {
     /// # Safety
     /// Non-null pointers belong to the active native GET_PROPERTY_REPLY.
     unsafe fn frame_generation_metadata(
-        &mut self,
-        epoch: u64,
+        &self,
         error: i32,
         data: *mut c_void,
-    ) -> BackendEvent {
+    ) -> Option<FrameGenerationSample> {
         if error < 0 || data.is_null() || self.video_ended {
-            return BackendEvent::Other;
+            return None;
         }
         // SAFETY: This is a property event from the pinned client ABI.
         let property = unsafe { &*data.cast::<MpvPropertyEvent>() };
@@ -2101,21 +2118,18 @@ impl MpvBackend {
             || property.data.is_null()
             || unsafe { CStr::from_ptr(property.name) } != FRAME_GENERATION_METADATA
         {
-            return BackendEvent::Other;
+            return None;
         }
         // SAFETY: Format NODE owns this node; format STRING owns its C string.
         let node = unsafe { &*property.data.cast::<MpvNode>() };
         if node.format != 1 {
-            return BackendEvent::Other;
+            return None;
         }
         let text = unsafe { node.value.string };
         if text.is_null() {
-            return BackendEvent::Other;
+            return None;
         }
-        match FrameGenerationSample::parse(unsafe { CStr::from_ptr(text) }) {
-            Some(sample) => BackendEvent::FrameGenerationSample { epoch, sample },
-            None => BackendEvent::Other,
-        }
+        FrameGenerationSample::parse(unsafe { CStr::from_ptr(text) })
     }
 
     /// # Safety
@@ -2181,6 +2195,8 @@ impl MpvBackend {
     unsafe fn native_event(&mut self, event: &MpvEvent) -> Result<BackendEvent, MediaError> {
         let raw_id = event.event_id;
         let result = match raw_id {
+            // SAFETY: This dispatch still owns the live native payload.
+            3..=5 if unsafe { self.speed_reply(event)? } => Ok(BackendEvent::Other),
             0 => {
                 self.treatment_tick(Instant::now(), true)?;
                 Ok(self.emitted.pop_front().unwrap_or(BackendEvent::None))
@@ -2235,7 +2251,7 @@ impl MpvBackend {
                     && matches!(
                         pending,
                         Pending::Diagnostic { .. }
-                            | Pending::FrameGenerationMetadata(_)
+                            | Pending::FrameGenerationMetadata(..)
                             | Pending::RendererRead { .. }
                             | Pending::RendererSet { .. }
                             | Pending::RendererPause { .. }
@@ -2738,26 +2754,28 @@ impl OwnerBackend for MpvBackend {
         }
         Ok(None)
     }
+    fn catch_up(&mut self, now: Instant, action: CatchUp) -> Result<Option<Instant>, MediaError> {
+        self.poll_speed(now, action)
+    }
     fn frame_generation_rate(&self) -> Option<FrameRate> {
         self.frame_generation
             .as_ref()
             .map(FrameGenerationPlan::input_rate)
     }
-    fn refresh_frame_generation(&mut self, epoch: u64) {
-        if self.frame_generation.is_some()
+    fn refresh_frame_generation(&mut self, epoch: u64) -> bool {
+        // Keep one outstanding read. A missed poll breaks catch-up stability,
+        // not the independent attestation window for video readiness.
+        self.frame_generation.is_some()
             && !self
                 .pending
                 .iter()
-                .any(|(_, pending)| matches!(pending, Pending::FrameGenerationMetadata(_)))
-        {
-            // A rejected or unavailable read provides no evidence. Keep one
-            // outstanding request and let the independent attestation window
-            // decide failure rather than poisoning ordinary video readiness.
-            let _ = self.get(
-                FRAME_GENERATION_METADATA,
-                Pending::FrameGenerationMetadata(epoch),
-            );
-        }
+                .any(|(_, pending)| matches!(pending, Pending::FrameGenerationMetadata(..)))
+            && self
+                .get(
+                    FRAME_GENERATION_METADATA,
+                    Pending::FrameGenerationMetadata(epoch, Instant::now()),
+                )
+                .is_ok()
     }
     fn audio_status(&self) -> AudioAvailability {
         self.audio_status.clone()
@@ -2785,16 +2803,20 @@ impl OwnerBackend for MpvBackend {
         }
         self.reset_startup();
         self.video_ended = true;
-        // Retain the video handle/native lease until actual child reap AND
-        // audio worker join. A blocked owner keeps this worker alive.
         if let Some(owner) = &self.loopback {
             owner.stop();
         }
-        let mut outcome = Ok(());
+        let mut outcome = self.retire_speed();
+        if outcome.is_err() {
+            // Never keep potentially accelerated video playing behind a
+            // blocked audio join. The native lease/ack still waits for both.
+            drop(self.handle.take());
+        }
         while let Some(owner) = &mut self.loopback {
             if let Some(joined) = owner.try_join() {
-                outcome =
-                    joined.map_err(|error| MediaError::new("audio_cancel", error.to_string()));
+                outcome = outcome.and(
+                    joined.map_err(|error| MediaError::new("audio_cancel", error.to_string())),
+                );
                 self.loopback = None;
                 break;
             }
@@ -3443,6 +3465,48 @@ mod tests {
 
     #[test]
     #[ignore = "requires frozen libmpv and FURAMI_PLAYBACK_FIXTURE"]
+    fn real_libmpv_speed_round_trip() {
+        let mut backend = FixtureBackend::new(
+            std::env::var("FURAMI_MEDIA_PREFIX").unwrap(),
+            PathBuf::from(std::env::var_os("FURAMI_PLAYBACK_FIXTURE").unwrap()),
+            fixture_input(),
+            PlaybackGain::default(),
+            InitialPlayback::Live,
+            fixture_watch_stamp(),
+            None,
+        )
+        .unwrap();
+        let stop = StopFlag::for_test();
+        let result = (|| -> Result<(), MediaError> {
+            backend.initialize(fixture_token(1), &stop)?;
+            fixture_load(&mut backend)?;
+            fixture_advancing(&mut backend)?;
+            assert_eq!(
+                fixture_property(&mut backend, c"speed")?,
+                NodeValue::Double(1.0)
+            );
+            // Exercise the real async writes/reads explicitly, without giving
+            // finite files automatic catch-up eligibility.
+            backend.inner.fixture_start_speed();
+            let mut observed_fast = false;
+            fixture_wait(&mut backend, "verified speed pulse", |backend, _| {
+                backend.inner.poll_speed(Instant::now(), CatchUp::Hold)?;
+                observed_fast |= matches!(backend.inner.pulse, catch_up::Pulse::Active { .. });
+                Ok(backend.inner.pulse == catch_up::Pulse::Done)
+            })?;
+            assert!(observed_fast, "mpv did not confirm 1.01 before restoring");
+            assert_eq!(
+                fixture_property(&mut backend, c"speed")?,
+                NodeValue::Double(1.0)
+            );
+            fixture_advancing(&mut backend)
+        })();
+        backend.shutdown().expect("genuine handle destruction");
+        result.expect("real mpv speed round trip");
+    }
+
+    #[test]
+    #[ignore = "requires frozen libmpv and FURAMI_PLAYBACK_FIXTURE"]
     fn real_libmpv_playback_controls() {
         let prefix = std::env::var("FURAMI_MEDIA_PREFIX").expect("set frozen FURAMI_MEDIA_PREFIX");
         let fixture = PathBuf::from(
@@ -3674,7 +3738,7 @@ mod reply_tests {
         )
     }
 
-    fn generation_backend(mode: FrameGenerationMode, rate: FrameRate) -> MpvBackend {
+    pub(super) fn generation_backend(mode: FrameGenerationMode, rate: FrameRate) -> MpvBackend {
         let mut backend = backend();
         backend.frame_generation = Some(
             FrameGenerationPlan::new(
@@ -3741,7 +3805,7 @@ mod reply_tests {
         unsafe { backend.native_event(&event) }.unwrap()
     }
 
-    fn startup_reply(
+    pub(super) fn startup_reply(
         backend: &mut MpvBackend,
         request: (u64, &'static CStr),
         value: Option<NodeValue>,
@@ -4501,22 +4565,50 @@ mod reply_tests {
     }
 
     #[test]
+    fn catch_up_reports_missed_refused_and_failed_metadata_polls() {
+        let mut backend =
+            generation_backend(FrameGenerationMode::Twice, FrameRate::new(60, 1).unwrap());
+        assert!(backend.refresh_frame_generation(3));
+        assert!(!backend.refresh_frame_generation(3));
+        let id = backend.pending[0].0;
+        // SAFETY: A failed GET may have no property payload.
+        let result = unsafe { backend.property_reply_event(id, -12, ptr::null_mut()) }.unwrap();
+        assert!(matches!(
+            result,
+            BackendEvent::FrameGenerationSample {
+                epoch: 3,
+                sample: None,
+                ..
+            }
+        ));
+        assert!(backend.pending.is_empty());
+        backend.last_internal = u64::MAX;
+        assert!(!backend.refresh_frame_generation(3));
+        assert!(backend.pending.is_empty());
+    }
+
+    #[test]
     fn frame_generation_metadata_requires_wellformed_current_epoch_records() {
         let rate = FrameRate::new(60, 1).unwrap();
         let mut backend = generation_backend(FrameGenerationMode::Twice, rate);
         backend.refresh_frame_generation(3);
-        let id = backend.pending[0].0;
+        let (id, Pending::FrameGenerationMetadata(3, requested_at)) = backend.pending[0] else {
+            panic!("missing epoch 3 poll")
+        };
         backend.refresh_frame_generation(4);
         let text = c"v1:generating:4:2";
         assert_eq!(
             generation_metadata_reply(&mut backend, id, text),
             BackendEvent::FrameGenerationSample {
                 epoch: 3,
-                sample: FrameGenerationSample::parse(text).unwrap(),
+                requested_at,
+                sample: Some(FrameGenerationSample::parse(text).unwrap()),
             }
         );
         backend.refresh_frame_generation(4);
-        let fresh = backend.pending[0].0;
+        let (fresh, Pending::FrameGenerationMetadata(4, requested_at)) = backend.pending[0] else {
+            panic!("missing epoch 4 poll")
+        };
         let text = c"v1:failed:9:5";
         assert_eq!(
             generation_metadata_reply(&mut backend, id, text),
@@ -4526,7 +4618,8 @@ mod reply_tests {
             generation_metadata_reply(&mut backend, fresh, text),
             BackendEvent::FrameGenerationSample {
                 epoch: 4,
-                sample: FrameGenerationSample::parse(text).unwrap(),
+                requested_at,
+                sample: Some(FrameGenerationSample::parse(text).unwrap()),
             }
         );
         let invalid = [
@@ -4541,10 +4634,14 @@ mod reply_tests {
         for text in invalid {
             backend.refresh_frame_generation(5);
             let id = backend.pending[0].0;
-            assert_eq!(
+            assert!(matches!(
                 generation_metadata_reply(&mut backend, id, text),
-                BackendEvent::Other
-            );
+                BackendEvent::FrameGenerationSample {
+                    epoch: 5,
+                    sample: None,
+                    ..
+                }
+            ));
         }
         // Rejected records do not prevent another sample from being read.
         backend.refresh_frame_generation(6);
@@ -4657,6 +4754,13 @@ mod reply_tests {
             .expect("fixture default renderer compiles"),
         };
         std::fs::remove_file(&fixture).unwrap();
+        backend.video_started = true;
+        assert_eq!(
+            backend.catch_up(Instant::now(), CatchUp::Start).unwrap(),
+            None
+        );
+        assert!(backend.property_requests.as_ref().unwrap().is_empty());
+        backend.video_started = false;
         backend.frame_generation_commands = Some(Vec::new());
         let request = PauseRequestId::new(4).unwrap();
         backend.paused = true;
