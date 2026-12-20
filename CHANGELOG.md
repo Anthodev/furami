@@ -2,10 +2,16 @@
 
 ## [Unreleased]
 
-### Changes
+- chore(release): bump version to 2.7.3 and update changelog
 
-- fix(ui): refine the update banner
-- fix(ui): regroup playback and update actions
+## [2.7.3] - 2026-12-20
+
+### Fixes
+
+- fix(ui): refine the update banner ([8e407497](https://github.com/Anthodev/furami/commit/8e4074970067d8443eaa81bf93d64dfa4718ac61)).
+- fix(ui): regroup playback and update actions ([2669337d](https://github.com/Anthodev/furami/commit/2669337dc5584ac52af71e7a859b502d1593389c)).
+
+Full changelog: [v2.7.2...v2.7.3](https://github.com/Anthodev/furami/compare/v2.7.2...v2.7.3)
 
 ## [2.7.2] - 2026-12-20
 
