@@ -2,6 +2,37 @@
 
 ## [Unreleased]
 
+## [2.7.2] - 2026-12-20
+
+Once **2×** frame generation stabilizes, Furami can speed up video by 1% for one second to catch up with live gameplay. This happens at most once per capture opening. Pausing cancels the speedup. Audio stays at normal speed.
+
+In our instrumented ShadowCast 3 tests (1440p60 NV12 capture, 30 fps game), median video latency fell from **139.79 ms** with 2.6.0’s original **2×** mode (no options) to **48.58 ms** in 2.7.2 Normal without Upscaling. That’s a cumulative drop of **91 ms (65%)**. Across all four 2.7.2 profiles, **2×** latency was **48.43–50.08 ms** versus **16.83 ms** with frame generation **Off**.
+
+For each profile, median latency was **90–92 ms** lower than in 2.7.0. Reduced buffering in 2.7.1 accounted for most of the gain. With catch-up in 2.7.2, medians fell by another **9–11 ms**.
+
+**2× frame generation latency** (median / p95 in ms). The last column shows the median increase over the native preview.
+
+| Frame generation | Upscaling | 2.6.0 | 2.7.0 | 2.7.1 | 2.7.2 | 2.7.2 vs. frame generation Off |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2× Normal | Off | 139.79 / 139.94 | 138.91 / 139.06 | 59.48 / 59.63 | 48.58 / 49.67 | +31.75 ms |
+| 2× Performance | Off | — | 140.37 / 140.52 | 58.85 / 59.01 | 48.59 / 48.74 | +31.76 ms |
+| 2× Normal | On | — | 141.24 / 141.39 | 58.83 / 58.98 | 50.08 / 50.73 | +33.25 ms |
+| 2× Performance | On | — | 139.29 / 139.44 | 57.89 / 58.05 | 48.43 / 48.58 | +31.60 ms |
+
+In 2.6.0, the only **2×** mode corresponds to Normal without Upscaling. Dashes mark unavailable options.
+
+In 2.7.2 without Upscaling, switching from Normal to Performance cut median inference time from **18.01 to 11.94 ms** in periodic samples. Median video latency barely changed (48.58 vs. 48.59 ms).
+
+We measured original frames from V4L2 capture to just before mpv submitted them for display, not controller-to-screen latency. The 2.7.x labels identify test configurations, not release binaries.
+
+We repeated three runs: two with incomplete traces and one where the speedup ended early. For each of 14 cases, we averaged the two retained runs’ medians and p95s separately over the 60-second window `[41, 101)` after the first original frame. We calculated differences before rounding.
+
+### Performance
+
+- perf(framegen): catch up on mpv's buffered video during live 2x playback ([ac8b4332](https://github.com/Anthodev/furami/commit/ac8b4332f94baa0cdce8e1e2216d4e7a4b3c8be8)).
+
+Full changelog: [v2.7.1...v2.7.2](https://github.com/Anthodev/furami/compare/v2.7.1...v2.7.2)
+
 ## [2.7.1] - 2026-12-20
 
 ### Performance

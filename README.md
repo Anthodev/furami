@@ -117,6 +117,22 @@ Furami saves the switches independently per capture card, even when **2×** is o
 
 For 30 fps games on lower-end PCs, we strongly recommend **1280×720 capture at 30 fps**. With **2×**, that targets **720p at 60 fps**. Higher resolutions or rates can cause stutter or make **2×** turn off. This is a recommendation, not an output cap.
 
+### Video latency by mode
+
+Choose **Off** for the most responsive preview or **2×** for smoother motion. On this setup, **2×** added about 32–33 ms to median video latency, roughly one frame at 30 fps.
+
+**Test setup:** Instrumented 2.7.2 configuration (not the release AppImage), RIFE 4.6, Ryzen 7 7800X3D, Radeon RX 7900 XTX, Fedora Linux 45 with Hyprland/XWayland. A Genki ShadowCast 3 captured 1440p60 NV12 with the game set to 30 fps.
+
+| Frame generation | Upscaling | Median (ms) | p95 (ms) | Median increase vs. Off (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Off | Off | 16.83 | 16.93 | 0.00 |
+| 2× Normal | Off | 48.58 | 49.67 | +31.75 |
+| 2× Performance | Off | 48.59 | 48.74 | +31.76 |
+| 2× Normal | On | 50.08 | 50.73 | +33.25 |
+| 2× Performance | On | 48.43 | 48.58 | +31.60 |
+
+We timed original frames only, from V4L2 capture to just before mpv submitted them for display. This is not controller-to-screen latency. For each mode, we averaged the medians and the 95th percentiles (p95) separately across two retained 60-second windows after startup.
+
 ### Frame generation limitations
 
 - **Capture compatibility.** Frame generation accepts progressive SDR capture in NV12, YUYV or MJPG at 29.97, 30, 59.94 or 60 fps. Capture dimensions must be even and fit the frame buffer budget. There is no 1080p capture limit.
@@ -192,7 +208,7 @@ Furami can write diagnostic logs and a sanitized session report that help descri
 
 - **No native Wayland support.** Furami uses X11 and needs XWayland in Wayland sessions.
 - **Capture recovery is not fully qualified.** Normal close and saved-profile reload were tested on KDE. Forced loss of the video child or X server is not covered by that result.
-- **Performance measurements are pending.** Latency, audio/video synchronisation and long-session stability have not been measured; very low latency is a design priority, not a guaranteed figure.
+- **Latency varies by setup.** The [video latency measurements](#video-latency-by-mode) cover one configuration. We have not quantified audio/video synchronisation or long-session stability.
 
 ## 🔨 Building from source
 
