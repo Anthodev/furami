@@ -5,6 +5,7 @@
 ### Changes
 
 - fix(ui): refine the update banner
+- fix(ui): regroup playback and update actions
 
 ## [2.7.2] - 2026-12-20
 

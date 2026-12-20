@@ -1,8 +1,8 @@
 //! Brume Capture root menu for the GPUI frontend.
 //!
 //! The menu presents a phase above verified playback metadata, followed by
-//! Playback (Pause/Resume, Restart, Reconnect), Capture (Open), Application
-//! (Settings, updates and logs), then a separate destructive zone for Close.
+//! Playback (Pause/Resume, Restart, Reconnect, Open and Close), Application
+//! (Settings and logs) and Update (available release and manual check).
 //! The settings index and its sections are not implemented here;
 //! Settings activation is handed to the parent through one callback so this
 //! file never fabricates a page.
@@ -34,7 +34,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
     Context, Div, FocusHandle, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful,
-    WeakEntity, Window, div, point, prelude::*, px,
+    WeakEntity, Window, div, point, prelude::*, px, rgb,
 };
 
 use crate::{
@@ -46,10 +46,10 @@ use crate::{
 use super::{
     Action, HostState, brume,
     chrome::Popup,
-    companion_view::{CompanionView, PanelBounds, measure_panel},
+    companion_view::CompanionView,
     controls::{self, Activate, Activation, HitRegions, rate_fps},
     top_chrome::{FocusTarget, apply_reveal},
-    updates::{Offer, Status as UpdateStatus, Ticket},
+    updates::{EXTERNAL_LINK_ICON, Offer, Status as UpdateStatus, Ticket, UPDATE_ICON},
 };
 
 /// Stable element identities, so the accessible names stay put across paints.
@@ -64,6 +64,7 @@ pub(super) const CHECK_UPDATES_ID: &str = "menuCheckUpdates";
 pub(super) const UPDATE_STATUS_ID: &str = "menuUpdateStatus";
 pub(super) const UPDATE_RELEASE_ID: &str = "menuUpdateRelease";
 pub(super) const UPDATE_HINT_ID: &str = "menuUpdateHint";
+const UPDATE_HINT: &str = "Or update with Gear Lever";
 pub(super) const LOGS_ID: &str = "menuOpenLogs";
 pub(super) const CLOSE_ID: &str = "menuCloseCapture";
 
@@ -120,6 +121,7 @@ struct MenuModel {
     logs_enabled: bool,
     close_generation: u64,
     close_enabled: bool,
+    close_accent: bool,
     close_label: &'static str,
 }
 
@@ -182,6 +184,13 @@ impl MenuModel {
             // generation, not the state-identity restart token.
             close_generation: facts.native_generation,
             close_enabled: !closing,
+            // A paused capture is still open. This affects ink only, never dispatch.
+            close_accent: !facts.qualification
+                && !closing
+                && matches!(
+                    phase.as_str(),
+                    "Active" | "PausePending" | "Paused" | "ErrorWithActiveRestored"
+                ),
             close_label: if facts.qualification {
                 "Close qualification"
             } else {
@@ -289,40 +298,34 @@ enum MenuRow {
     Restart,
     Reconnect,
     Open,
+    Close,
     Settings,
+    Logs,
+    UpdateRelease,
     CheckUpdates,
     UpdateStatus,
-    UpdateRelease,
-    Logs,
-    Close,
 }
 
-/// A labelled group of the validated menu A. Empty groups are omitted;
-/// the destructive Close row is not a group (see [`menu_sections`]).
+/// A labelled group of the root menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuGroup {
     Playback,
-    Capture,
     Application,
+    Update,
 }
 
 impl MenuGroup {
     fn label(self) -> &'static str {
         match self {
             Self::Playback => "PLAYBACK",
-            Self::Capture => "CAPTURE",
             Self::Application => "APPLICATION",
+            Self::Update => "UPDATE",
         }
     }
 }
 
-/// The rendered rows grouped as menu A, in paint (= Tab) order.
-///
-/// Visibility and enablement are exactly the model's existing gates: Pause
-/// is always rendered (disabled without a pausable attempt), Restart
-/// follows `show_restart`, and the footer section (`None`) always carries
-/// Close alone. Grouping changes presentation only.
-fn menu_sections(model: &MenuModel) -> Vec<(Option<MenuGroup>, Vec<MenuRow>)> {
+/// Visible rows in paint and Tab order. Disabled actions keep their place.
+fn menu_sections(model: &MenuModel) -> Vec<(MenuGroup, Vec<MenuRow>)> {
     let mut playback = vec![MenuRow::Pause];
     if model.show_restart {
         playback.push(MenuRow::Restart);
@@ -330,28 +333,28 @@ fn menu_sections(model: &MenuModel) -> Vec<(Option<MenuGroup>, Vec<MenuRow>)> {
     if model.reconnect_visible {
         playback.push(MenuRow::Reconnect);
     }
-    let mut sections = vec![(Some(MenuGroup::Playback), playback)];
     if model.open_visible {
-        sections.push((Some(MenuGroup::Capture), vec![MenuRow::Open]));
+        playback.push(MenuRow::Open);
     }
-    let mut application = Vec::new();
+    playback.push(MenuRow::Close);
+    let mut sections = vec![(MenuGroup::Playback, playback)];
     if model.settings_visible {
-        application.push(MenuRow::Settings);
-        application.push(MenuRow::CheckUpdates);
-        if model.update_status != UpdateStatus::Idle {
-            application.push(MenuRow::UpdateStatus);
+        let mut application = vec![MenuRow::Settings];
+        if model.logs_visible {
+            application.push(MenuRow::Logs);
         }
+        sections.push((MenuGroup::Application, application));
+
+        let mut update = Vec::new();
         if model.update_offer.is_some() {
-            application.push(MenuRow::UpdateRelease);
+            update.push(MenuRow::UpdateRelease);
         }
+        update.push(MenuRow::CheckUpdates);
+        if model.update_status != UpdateStatus::Idle {
+            update.push(MenuRow::UpdateStatus);
+        }
+        sections.push((MenuGroup::Update, update));
     }
-    if model.logs_visible {
-        application.push(MenuRow::Logs);
-    }
-    if !application.is_empty() {
-        sections.push((Some(MenuGroup::Application), application));
-    }
-    sections.push((None, vec![MenuRow::Close]));
     sections
 }
 
@@ -367,14 +370,11 @@ fn menu_items(model: &MenuModel) -> impl Iterator<Item = (usize, MenuItem)> {
         .into_iter()
         .enumerate()
         .flat_map(|(section, (group, rows))| {
-            group
-                .into_iter()
-                .map(move |group| MenuItem::Caption(group, section == 0))
-                .chain(
-                    rows.into_iter()
-                        .enumerate()
-                        .map(|(index, row)| MenuItem::Row(row, index > 0)),
-                )
+            std::iter::once(MenuItem::Caption(group, section == 0)).chain(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(index, row)| MenuItem::Row(row, index > 0)),
+            )
         })
         .enumerate()
         .map(|(index, item)| (index + 1, item)) // The header is child 0.
@@ -451,7 +451,7 @@ pub(super) struct PlaybackMenu {
     update_release: FocusHandle,
     logs: FocusHandle,
     close: FocusHandle,
-    close_bounds: PanelBounds,
+    had_offer: bool,
     scroll: ScrollHandle,
     last_popup: Option<Popup>,
 }
@@ -468,7 +468,7 @@ impl PlaybackMenu {
             update_release: cx.focus_handle(),
             logs: cx.focus_handle(),
             close: cx.focus_handle(),
-            close_bounds: PanelBounds::default(),
+            had_offer: false,
             scroll: ScrollHandle::new(),
             last_popup: None,
         }
@@ -494,25 +494,22 @@ impl PlaybackMenu {
                 MenuRow::CheckUpdates => &self.check_updates,
                 MenuRow::UpdateRelease => &self.update_release,
                 MenuRow::Logs if model.logs_enabled => &self.logs,
-                MenuRow::Close if model.close_enabled => {
-                    // Reveal the button itself, not the taller destructive zone.
-                    return Some(FocusTarget::scroll_control(
-                        &self.close,
-                        &self.scroll,
-                        &self.close_bounds,
-                    ));
-                }
+                MenuRow::Close if model.close_enabled => &self.close,
                 _ => return None,
             };
             Some(FocusTarget::scroll_item(handle, &self.scroll, index))
         })
     }
 
-    fn reveal_on_open(&mut self, popup: Popup, model: &MenuModel, window: &Window) {
-        if self.last_popup != Some(popup) {
+    fn reveal_focus(&mut self, popup: Popup, model: &MenuModel, window: &Window) {
+        let opening = self.last_popup != Some(popup);
+        if opening {
             self.last_popup = Some(popup);
             self.scroll.set_offset(point(px(0.), px(0.)));
-            // The opening path sets focus directly, before this viewport is laid out.
+        }
+        // A manual check can insert or remove a card above the focused button.
+        if opening || self.had_offer != model.update_offer.is_some() {
+            self.had_offer = model.update_offer.is_some();
             if let Some(target) = self
                 .targets(model)
                 .find(|target| target.handle.is_focused(window))
@@ -539,7 +536,7 @@ pub(super) fn paint(
     };
     let weak = cx.weak_entity();
     let popup = inputs.popup;
-    menu.reveal_on_open(popup, &model, window);
+    menu.reveal_focus(popup, &model, window);
     let pause_enabled = model.pause_enabled();
 
     let pause_label = if model.paused { "Resume" } else { "Pause" };
@@ -726,7 +723,8 @@ pub(super) fn paint(
                 )
                 .when(model.reconnect_enabled, |button| {
                     button.track_focus(&menu.reconnect)
-                }),
+                })
+                .debug_selector(|| RECONNECT_ID.to_owned()),
             ),
             MenuRow::Open => controls::menu_row(
                 controls::button(
@@ -740,6 +738,35 @@ pub(super) fn paint(
                 .track_focus(&menu.open)
                 .debug_selector(|| OPEN_ID.to_owned()),
             ),
+            MenuRow::Close => {
+                let icon_tint = if model.close_accent {
+                    brume::ERROR
+                } else if model.close_enabled {
+                    brume::MENU_ICON
+                } else {
+                    brume::DISABLED_TEXT
+                };
+                controls::menu_row(
+                    controls::button_frame(
+                        CLOSE_ID,
+                        model.close_label,
+                        None,
+                        model.close_enabled,
+                        regions,
+                        close_activate.clone(),
+                    )
+                    .children(
+                        brume::icon("x")
+                            .map(|icon| controls::glyph(icon, brume::ICON_SIZE, icon_tint)),
+                    )
+                    .when(model.close_accent, |button| button.text_color(brume::ERROR))
+                    .child(model.close_label)
+                    .when(model.close_enabled, |button| {
+                        button.track_focus(&menu.close)
+                    })
+                    .debug_selector(|| CLOSE_ID.to_owned()),
+                )
+            }
             MenuRow::Settings => controls::menu_row(
                 controls::button_frame(
                     SETTINGS_ID,
@@ -820,7 +847,7 @@ pub(super) fn paint(
                         state.updates.open_offer(ticket, cx);
                     }
                 });
-                let release = controls::menu_row(
+                controls::menu_row(
                     controls::button_frame(
                         UPDATE_RELEASE_ID,
                         format!("Open Furami v{} on GitHub Releases", offer.version()),
@@ -829,29 +856,37 @@ pub(super) fn paint(
                         regions,
                         Some(activate),
                     )
+                    .aria_description(UPDATE_HINT)
+                    .child(
+                        controls::glyph(UPDATE_ICON, brume::ICON_SIZE, rgb(0xbdb6ff)).flex_none(),
+                    )
                     .child(
                         div()
-                            .truncate()
-                            .child(format!("GitHub Releases · v{}", offer.version())),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .line_height(px(22.))
+                                    .truncate()
+                                    .child(format!("v{} available", offer.version())),
+                            )
+                            .child(
+                                note(UPDATE_HINT)
+                                    .debug_selector(|| UPDATE_HINT_ID.to_owned())
+                                    .text_size(px(12.5))
+                                    .line_height(px(20.))
+                                    .truncate(),
+                            ),
                     )
+                    .child(controls::glyph(EXTERNAL_LINK_ICON, 18., rgb(0xb3b0e8)).flex_none())
                     .track_focus(&menu.update_release)
                     .debug_selector(|| UPDATE_RELEASE_ID.to_owned()),
-                );
-                // Keep one direct scroll item for this focus target.
-                viewport = viewport.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .when(spaced, |recall| recall.mt(px(brume::MENU_ITEM_GAP)))
-                        .child(release.flex_shrink_0())
-                        .child(
-                            note("Or update with Gear Lever.")
-                                .debug_selector(|| UPDATE_HINT_ID.to_owned())
-                                .px(px(brume::EDGE)),
-                        ),
-                );
-                continue;
+                )
+                .h(px(64.))
+                .bg(rgb(0x303054))
+                .border_color(rgb(0x565785))
             }
             MenuRow::Logs => controls::menu_row(
                 controls::button(
@@ -862,29 +897,9 @@ pub(super) fn paint(
                     regions,
                     logs_activate.clone(),
                 )
-                .when(model.logs_enabled, |button| button.track_focus(&menu.logs)),
+                .when(model.logs_enabled, |button| button.track_focus(&menu.logs))
+                .debug_selector(|| LOGS_ID.to_owned()),
             ),
-            MenuRow::Close => {
-                let button = controls::danger_button(
-                    CLOSE_ID,
-                    model.close_label,
-                    brume::icon("x"),
-                    model.close_enabled,
-                    regions,
-                    close_activate.clone(),
-                )
-                .when(model.close_enabled, |button| {
-                    button.track_focus(&menu.close)
-                })
-                .debug_selector(|| CLOSE_ID.to_owned())
-                .child(measure_panel(Rc::clone(&menu.close_bounds)));
-                viewport = viewport.child(
-                    controls::danger_zone("CAPTURE")
-                        .flex_shrink_0()
-                        .child(button),
-                );
-                continue;
-            }
         };
         viewport = viewport.child(
             row.flex_shrink_0()
@@ -961,7 +976,9 @@ mod tests {
         let (runtime, cleanup) =
             crate::ui::runtime::CaptureRuntime::for_frame_generation_gpu_test();
         let mut host = HostState::new(RuntimeCoordinator::Capture(runtime), None, "");
-        host.view.snapshot = Some(Rc::new(snapshot(false, false)));
+        let mut idle = snapshot(false, false);
+        idle.product_phase = "Stopped".into();
+        host.view.snapshot = Some(Rc::new(idle));
         host.view.can_open = true;
         host.overlay_opacity = 1.;
         host.started = true;
@@ -987,13 +1004,31 @@ mod tests {
             window.focused(cx).expect("first row focused")
         });
         assert_visible(cx, OPEN_ID);
+        assert!(cx.debug_bounds(super::UPDATE_RELEASE_ID).is_none());
+        assert!(cx.debug_bounds(super::UPDATE_HINT_ID).is_none());
+        let open_bounds = cx.debug_bounds(OPEN_ID).unwrap();
+        let close_bounds = cx.debug_bounds(CLOSE_ID).unwrap();
+        assert_eq!(open_bounds.size, close_bounds.size);
+        assert_eq!(open_bounds.left(), close_bounds.left());
+        assert_eq!(
+            close_bounds.top() - open_bounds.bottom(),
+            px(brume::MENU_ITEM_GAP)
+        );
+
+        cx.simulate_keystrokes("tab");
+        let close = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focused(cx).expect("Close focused")
+        });
+        assert_ne!(close, first);
+        assert_visible(cx, CLOSE_ID);
 
         cx.simulate_keystrokes("tab");
         let settings = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             window.focused(cx).expect("Settings focused")
         });
-        assert_ne!(settings, first);
+        assert_ne!(settings, close);
         assert_visible(cx, SETTINGS_ID);
 
         cx.simulate_keystrokes("tab");
@@ -1004,19 +1039,12 @@ mod tests {
         assert_ne!(check_updates, settings);
         assert_visible(cx, CHECK_UPDATES_ID);
 
-        cx.simulate_keystrokes("tab");
-        let close = cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.focused(cx).expect("Close focused")
-        });
-        assert_ne!(close, settings);
-        assert_ne!(close, first);
-        assert_visible(cx, CLOSE_ID);
-
         for (row, focus) in [
-            (CHECK_UPDATES_ID, check_updates),
-            (SETTINGS_ID, settings),
+            (SETTINGS_ID, settings.clone()),
+            (CLOSE_ID, close.clone()),
             (OPEN_ID, first),
+            (CHECK_UPDATES_ID, check_updates.clone()),
+            (SETTINGS_ID, settings.clone()),
             (CLOSE_ID, close),
         ] {
             cx.simulate_keystrokes("shift-tab");
@@ -1044,11 +1072,40 @@ mod tests {
             let close_bounds = bounds.scale(window.scale_factor());
             assert!(
                 window.painted_quads().iter().any(|quad| {
-                    quad.bounds == close_bounds && quad.background == brume::DANGER_HOVER.into()
+                    quad.bounds == close_bounds && quad.background == brume::CONTROL_HOVER.into()
                 }),
-                "hover uses the translucent danger wash on Close"
+                "Close uses the same hover as the other playback actions"
             );
         });
+
+        // Reconnect replaces Open even if can_open is still true. Neither it
+        // nor Close leaves a Tab stop while the snapshot is closing.
+        cx.simulate_keystrokes("tab");
+        {
+            let mut host = state.borrow_mut();
+            host.view.snapshot = Some(Rc::new(snapshot(true, true)));
+            host.view.logging_enabled = true;
+        }
+        cx.simulate_resize(size(px(480.), px(650.)));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(settings.is_focused(window));
+        });
+        assert!(cx.debug_bounds(OPEN_ID).is_none());
+        let reconnect = cx.debug_bounds(super::RECONNECT_ID).expect("Reconnect");
+        let close = cx.debug_bounds(CLOSE_ID).expect("disabled Close");
+        assert_eq!(close.top() - reconnect.bottom(), px(brume::MENU_ITEM_GAP));
+        let logs = cx.debug_bounds(super::LOGS_ID).expect("opt-in logs");
+        let settings = cx.debug_bounds(SETTINGS_ID).expect("Settings");
+        assert_eq!(logs.top() - settings.bottom(), px(brume::MENU_ITEM_GAP));
+        cx.update(|window, _| {
+            let close = close.scale(window.scale_factor());
+            assert!(window.painted_quads().iter().any(|quad| {
+                quad.bounds == close && quad.background == brume::DISABLED_FILL.into()
+            }));
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, _| assert!(check_updates.is_focused(window)));
 
         if let RuntimeCoordinator::Capture(runtime) = &mut state.borrow_mut().runtime {
             cleanup(runtime);
@@ -1190,6 +1247,11 @@ mod tests {
         assert!(!model.settings_visible);
         assert!(!model.logs_visible);
         assert_eq!(model.close_label, "Close qualification");
+        assert!(!model.close_accent);
+        assert_eq!(
+            menu_sections(&model),
+            [(MenuGroup::Playback, vec![MenuRow::Pause, MenuRow::Close])]
+        );
     }
 
     #[test]
@@ -1219,89 +1281,82 @@ mod tests {
     }
 
     #[test]
-    fn menu_a_groups_rows_and_separates_close_without_changing_gates() {
-        // The validated menu A: Playback / Capture / Application groups in
-        // paint order, empty groups omitted, Close alone in the footer.
-        let playing = snapshot(false, false);
-        let model = MenuModel::project(&fixture(Some(&playing)));
+    fn root_groups_capture_actions_before_application_and_update() {
+        let playing = snapshot(true, false);
+        let mut facts = fixture(Some(&playing));
+        facts.logging_enabled = true;
+        facts.can_open = true;
+        facts.update_status = UpdateStatus::Checking;
         assert_eq!(
-            menu_sections(&model),
+            menu_sections(&MenuModel::project(&facts)),
             [
                 (
-                    Some(MenuGroup::Playback),
-                    vec![MenuRow::Pause, MenuRow::Restart]
+                    MenuGroup::Playback,
+                    vec![
+                        MenuRow::Pause,
+                        MenuRow::Restart,
+                        MenuRow::Reconnect,
+                        MenuRow::Close
+                    ]
                 ),
                 (
-                    Some(MenuGroup::Application),
-                    vec![MenuRow::Settings, MenuRow::CheckUpdates]
+                    MenuGroup::Application,
+                    vec![MenuRow::Settings, MenuRow::Logs]
                 ),
-                (None, vec![MenuRow::Close]),
+                (
+                    MenuGroup::Update,
+                    vec![MenuRow::CheckUpdates, MenuRow::UpdateStatus]
+                ),
             ]
         );
 
-        // Reconnect joins Restart in Playback; Open is in Capture without a
-        // reconnectable session. Pause stays rendered (disabled without a
-        // pausable attempt), exactly as before this restyle.
-        let reconnecting = snapshot(true, false);
-        let model = MenuModel::project(&fixture(Some(&reconnecting)));
-        assert_eq!(
-            menu_sections(&model)[0],
-            (
-                Some(MenuGroup::Playback),
-                vec![MenuRow::Pause, MenuRow::Restart, MenuRow::Reconnect]
-            )
-        );
-
-        let idle_snap = snapshot(false, false);
-        let mut facts = fixture(Some(&idle_snap));
+        let stopped = snapshot(false, false);
+        let mut facts = fixture(Some(&stopped));
         facts.pause = None;
         facts.can_open = true;
         let model = MenuModel::project(&facts);
-        assert_eq!(
-            menu_sections(&model),
-            [
-                (
-                    Some(MenuGroup::Playback),
-                    vec![MenuRow::Pause, MenuRow::Restart]
-                ),
-                (Some(MenuGroup::Capture), vec![MenuRow::Open]),
-                (
-                    Some(MenuGroup::Application),
-                    vec![MenuRow::Settings, MenuRow::CheckUpdates]
-                ),
-                (None, vec![MenuRow::Close]),
-            ]
-        );
         assert!(!model.pause_enabled(), "the rendered Pause row is disabled");
-
-        // The opt-in logs row stays in Application, after Settings.
-        let mut facts = fixture(Some(&idle_snap));
-        facts.logging_enabled = true;
-        let model = MenuModel::project(&facts);
-        assert_eq!(
-            menu_sections(&model)[1],
-            (
-                Some(MenuGroup::Application),
-                vec![MenuRow::Settings, MenuRow::CheckUpdates, MenuRow::Logs]
-            )
-        );
-
-        // Qualification keeps only the pausable row and the footer; every
-        // visibility gate above is unchanged by the grouping.
-        let mut facts = fixture(Some(&idle_snap));
-        facts.qualification = true;
-        facts.logging_enabled = true;
-        let model = MenuModel::project(&facts);
         assert_eq!(
             menu_sections(&model),
             [
-                (Some(MenuGroup::Playback), vec![MenuRow::Pause]),
-                (None, vec![MenuRow::Close]),
+                (
+                    MenuGroup::Playback,
+                    vec![
+                        MenuRow::Pause,
+                        MenuRow::Restart,
+                        MenuRow::Open,
+                        MenuRow::Close
+                    ]
+                ),
+                (MenuGroup::Application, vec![MenuRow::Settings]),
+                (MenuGroup::Update, vec![MenuRow::CheckUpdates]),
             ]
         );
-        assert_eq!(MenuGroup::Playback.label(), "PLAYBACK");
-        assert_eq!(MenuGroup::Capture.label(), "CAPTURE");
-        assert_eq!(MenuGroup::Application.label(), "APPLICATION");
+        assert_eq!(MenuGroup::Update.label(), "UPDATE");
+    }
+
+    #[test]
+    fn close_accent_tracks_live_capture_independently_of_the_dispatch_gate() {
+        let mut capture = snapshot(false, false);
+        for (phase, accent) in [
+            ("Active", true),
+            ("PausePending", true),
+            ("Paused", true),
+            ("ErrorWithActiveRestored", true),
+            ("Stopped", false),
+            ("Idle", false),
+            ("ErrorWithoutActive", false),
+            ("Disconnected", false),
+        ] {
+            capture.product_phase = phase.into();
+            let model = MenuModel::project(&fixture(Some(&capture)));
+            assert_eq!(model.close_accent, accent, "{phase}");
+            assert!(model.close_enabled, "{phase}");
+        }
+        let closing = snapshot(false, true);
+        let model = MenuModel::project(&fixture(Some(&closing)));
+        assert!(!model.close_accent);
+        assert!(!model.close_enabled);
     }
 
     #[test]

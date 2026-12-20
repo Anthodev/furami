@@ -104,6 +104,7 @@ pub(super) struct Updates {
     handled_launch: bool,
     serial: u64,
     in_flight: Option<InFlight>,
+    open_url: fn(&str) -> io::Result<ExitStatus>,
     release_opener: RefCell<Option<JoinHandle<()>>>,
     offer: Option<(Ticket, Offer)>,
     notice: Option<Notice>,
@@ -123,6 +124,7 @@ impl Updates {
             handled_launch: false,
             serial: 0,
             in_flight: None,
+            open_url: |url| release_command(url).status(),
             release_opener: RefCell::default(),
             offer: None,
             notice: None,
@@ -223,7 +225,7 @@ impl Updates {
     }
 
     pub(super) fn open_offer(&self, ticket: Ticket, _cx: &App) {
-        self.start_open(ticket, |url| release_command(url).status());
+        self.start_open(ticket, self.open_url);
     }
 
     fn start_open(
@@ -288,6 +290,15 @@ fn release_command(url: &str) -> Command {
     command
 }
 
+pub(super) const UPDATE_ICON: brume::Icon = brume::Icon {
+    path: "icons/update.svg",
+    bytes: include_bytes!("../../../assets/icons/update.svg"),
+};
+pub(super) const EXTERNAL_LINK_ICON: brume::Icon = brume::Icon {
+    path: "icons/external-link.svg",
+    bytes: include_bytes!("../../../assets/icons/external-link.svg"),
+};
+
 pub(super) const NOTICE_ID: &str = "updateNotice";
 pub(super) const RELEASE_ID: &str = "updateNoticeRelease";
 pub(super) const DISMISS_ID: &str = "updateNoticeDismiss";
@@ -305,15 +316,6 @@ pub(super) fn paint_notice(
     dismiss: NoticeAction<'_>,
 ) -> Stateful<Div> {
     use gpui::{FontWeight, InteractiveElement as _, Role, StatefulInteractiveElement as _, rgb};
-
-    const UPDATE: brume::Icon = brume::Icon {
-        path: "icons/update.svg",
-        bytes: include_bytes!("../../../assets/icons/update.svg"),
-    };
-    const EXTERNAL_LINK: brume::Icon = brume::Icon {
-        path: "icons/external-link.svg",
-        bytes: include_bytes!("../../../assets/icons/external-link.svg"),
-    };
 
     let width = (viewport_width - px(2. * brume::WINDOW_MARGIN)).clamp(px(1.), px(396.));
     let title = format!("Furami v{} is available", offer.version());
@@ -338,7 +340,7 @@ pub(super) fn paint_notice(
                 .bg(rgb(0x373455))
                 .border_color(rgb(0x726c9d))
                 .text_color(rgb(0xd0c8ff))
-                .child(controls::glyph(EXTERNAL_LINK, 16., rgb(0xc6baff)).flex_none()),
+                .child(controls::glyph(EXTERNAL_LINK_ICON, 16., rgb(0xc6baff)).flex_none()),
         )
         .child(
             button(DISMISS_ID, "Dismiss", dismiss)
@@ -371,7 +373,7 @@ pub(super) fn paint_notice(
         .border_color(brume::SEPARATOR)
         .bg(brume::panel_background())
         .text_color(brume::FOREGROUND)
-        .child(controls::glyph(UPDATE, 24., rgb(0xbcaeff)).flex_none())
+        .child(controls::glyph(UPDATE_ICON, 24., rgb(0xbcaeff)).flex_none())
         .child(
             div()
                 .flex_1()
@@ -576,6 +578,13 @@ mod tests {
         host.chrome
             .reconcile(true, host.view.snapshot.as_deref(), Instant::now());
         host.updates = Updates::with_backend(fixture_release);
+        host.updates.open_url = |url| {
+            assert_eq!(
+                url,
+                "https://github.com/Anthodev/furami/releases/tag/v999.1.0"
+            );
+            Err(io::ErrorKind::NotFound.into())
+        };
         let mailbox = Rc::clone(&host.companion_paint);
         let state = Rc::new(RefCell::new(host));
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -654,6 +663,9 @@ mod tests {
         let menu_request = |cx: &mut VisualTestContext| {
             cx.simulate_click(options, Modifiers::default());
             paint(cx);
+            // In a narrow window the available release can push Check below the fold.
+            cx.simulate_keystrokes("shift-tab");
+            paint(cx);
             let check = cx
                 .debug_bounds(playback_menu::CHECK_UPDATES_ID)
                 .expect("manual CTA");
@@ -720,10 +732,14 @@ mod tests {
                 .debug_bounds(playback_menu::UPDATE_HINT_ID)
                 .expect("Gear Lever hint");
             assert!(
-                hint.top() >= release.bottom(),
-                "the hint is outside the action"
+                hint.top() > release.top() && hint.bottom() < release.bottom(),
+                "the hint is the subtitle inside the release action"
             );
             assert!(hint.size.height <= px(24.), "the hint stays compact");
+            let check = cx.debug_bounds(playback_menu::CHECK_UPDATES_ID).unwrap();
+            assert_eq!(release.size.height, px(64.));
+            assert_eq!(release.size.width, check.size.width);
+            assert_eq!(check.top() - release.bottom(), px(brume::MENU_ITEM_GAP));
         };
         cx.simulate_click(options, Modifiers::default());
         paint(cx);
@@ -760,6 +776,91 @@ mod tests {
             cx.debug_bounds(NOTICE_ID).is_none(),
             "failed check has no banner"
         );
+    }
+
+    #[cfg(all(feature = "gpui-tests", debug_assertions))]
+    #[gpui::test]
+    fn gpui_host_update_card_is_one_browser_action_in_the_tab_order(cx: &mut gpui::TestAppContext) {
+        use crate::native_host::gpui::playback_menu::{
+            CHECK_UPDATES_ID, CLOSE_ID, SETTINGS_ID, UPDATE_HINT_ID, UPDATE_RELEASE_ID,
+        };
+        use gpui::{
+            KeyUpEvent, Keystroke, Modifiers, PlatformInput, VisualTestContext, point, size,
+        };
+
+        let (state, cx) = update_window(cx);
+        let paint = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let enter = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let keystroke = Keystroke::parse("enter").unwrap();
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            });
+            cx.run_until_parked();
+            paint(cx);
+        };
+        let assert_opened = || {
+            state
+                .borrow()
+                .updates
+                .release_opener
+                .borrow_mut()
+                .take()
+                .expect("one browser action dispatched")
+                .join()
+                .expect("expected release URL");
+        };
+        let assert_visible = |cx: &mut VisualTestContext, id: &'static str| {
+            let item = cx.debug_bounds(id).expect("focused control");
+            let viewport = cx
+                .debug_bounds("playbackMenuViewport")
+                .expect("root viewport");
+            assert!(
+                item.top() >= viewport.top() && item.bottom() <= viewport.bottom(),
+                "{id}: {item:?} clipped by {viewport:?}"
+            );
+        };
+        cx.simulate_resize(size(px(480.), px(160.)));
+        paint(cx);
+        let options = point(
+            px(480. - brume::WINDOW_MARGIN - brume::EDGE),
+            px(160. - brume::WINDOW_MARGIN - brume::CONTROL_HEIGHT / 2.),
+        );
+        cx.simulate_click(options, Modifiers::default());
+        paint(cx);
+        assert!(cx.debug_bounds(UPDATE_RELEASE_ID).is_none());
+        cx.simulate_keystrokes("shift-tab");
+        paint(cx);
+        assert_visible(cx, CHECK_UPDATES_ID);
+        let check = cx.update(|window, cx| window.focused(cx).unwrap());
+        enter(cx);
+        assert!(state.borrow().updates.offer().is_some());
+        cx.update(|window, _| assert!(check.is_focused(window)));
+        assert_visible(cx, CHECK_UPDATES_ID);
+
+        cx.simulate_keystrokes("shift-tab");
+        paint(cx);
+        assert_visible(cx, UPDATE_RELEASE_ID);
+        let release = cx.update(|window, cx| window.focused(cx).unwrap());
+        enter(cx);
+        assert_opened();
+        let hint = cx.debug_bounds(UPDATE_HINT_ID).expect("subtitle");
+        cx.simulate_click(hint.center(), Modifiers::default());
+        assert_opened();
+
+        for id in [SETTINGS_ID, CLOSE_ID] {
+            cx.simulate_keystrokes("shift-tab");
+            paint(cx);
+            assert_visible(cx, id);
+        }
+        cx.simulate_keystrokes("tab tab");
+        paint(cx);
+        cx.update(|window, _| assert!(release.is_focused(window)));
+        assert_visible(cx, UPDATE_RELEASE_ID);
+        cx.simulate_keystrokes("tab");
+        paint(cx);
+        cx.update(|window, _| assert!(check.is_focused(window)));
+        assert_visible(cx, CHECK_UPDATES_ID);
     }
 
     #[test]
