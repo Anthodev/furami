@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changes
+
+- fix(ui): refine the update banner
+
 ## [2.7.2] - 2026-12-20
 
 Once **2×** frame generation stabilizes, Furami can speed up video by 1% for one second to catch up with live gameplay. This happens at most once per capture opening. Pausing cancels the speedup. Audio stays at normal speed.

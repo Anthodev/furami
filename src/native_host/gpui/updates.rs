@@ -304,14 +304,55 @@ pub(super) fn paint_notice(
     release: NoticeAction<'_>,
     dismiss: NoticeAction<'_>,
 ) -> Stateful<Div> {
-    use gpui::{InteractiveElement as _, Role, StatefulInteractiveElement as _};
+    use gpui::{FontWeight, InteractiveElement as _, Role, StatefulInteractiveElement as _, rgb};
+
+    const UPDATE: brume::Icon = brume::Icon {
+        path: "icons/update.svg",
+        bytes: include_bytes!("../../../assets/icons/update.svg"),
+    };
+    const EXTERNAL_LINK: brume::Icon = brume::Icon {
+        path: "icons/external-link.svg",
+        bytes: include_bytes!("../../../assets/icons/external-link.svg"),
+    };
 
     let width = (viewport_width - px(2. * brume::WINDOW_MARGIN)).clamp(px(1.), px(396.));
+    let title = format!("Furami v{} is available", offer.version());
+    let button = |id, label: &'static str, action: NoticeAction<'_>| {
+        controls::button_frame(id, label, None, true, regions, Some(action.activate))
+            .track_focus(action.focus)
+            .debug_selector(move || id.to_owned())
+            .min_w_0()
+            .px(px(6.))
+            .text_size(px(14.))
+            .font_weight(FontWeight(550.))
+            .child(div().min_w_0().truncate().child(label))
+    };
+    let actions = div()
+        .flex()
+        .mt(px(brume::GAP))
+        .gap(px(10.))
+        .child(
+            button(RELEASE_ID, "GitHub Releases", release)
+                .w(px(160.))
+                .gap(px(brume::GAP))
+                .bg(rgb(0x373455))
+                .border_color(rgb(0x726c9d))
+                .text_color(rgb(0xd0c8ff))
+                .child(controls::glyph(EXTERNAL_LINK, 16., rgb(0xc6baff)).flex_none()),
+        )
+        .child(
+            button(DISMISS_ID, "Dismiss", dismiss)
+                .aria_label("Dismiss update banner")
+                .border_color(brume::SEPARATOR)
+                .w(px(72.))
+                .flex_grow(1.),
+        );
+
     div()
         .id(NOTICE_ID)
         .accessibility_id(NOTICE_ID)
         .role(Role::Group)
-        .aria_label(format!("Furami v{} is available", offer.version()))
+        .aria_label(title.clone())
         .debug_selector(|| NOTICE_ID.to_owned())
         .absolute()
         .left((viewport_width - width) / 2.)
@@ -320,56 +361,40 @@ pub(super) fn paint_notice(
             + brume::GAP))
         .w(width)
         .flex()
-        .flex_col()
-        .gap(px(brume::GAP_SMALL))
-        .p(px(brume::GAP))
-        .rounded(px(brume::RADIUS_SURFACE))
+        .gap(px(brume::GAP))
+        .pl(px(13.))
+        .pr(px(15.))
+        .pt(px(12.))
+        .pb(px(14.))
+        .rounded(px(12.))
         .border_1()
         .border_color(brume::SEPARATOR)
         .bg(brume::panel_background())
         .text_color(brume::FOREGROUND)
+        .child(controls::glyph(UPDATE, 24., rgb(0xbcaeff)).flex_none())
         .child(
             div()
-                .text_size(px(14.))
-                .truncate()
-                .child(format!("Furami v{} is available", offer.version())),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(brume::SECONDARY)
-                .child("Download the AppImage from GitHub Releases, or update with Gear Lever."),
-        )
-        .child(
-            div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .flex_wrap()
-                .gap(px(brume::GAP))
+                .flex_col()
                 .child(
-                    controls::button(
-                        RELEASE_ID,
-                        "GitHub Releases",
-                        None,
-                        true,
-                        regions,
-                        Some(release.activate),
-                    )
-                    .track_focus(release.focus)
-                    .debug_selector(|| RELEASE_ID.to_owned()),
+                    div()
+                        .text_size(px(16.5))
+                        .line_height(px(24.))
+                        .font_weight(brume::FONT_WEIGHT_STRONG)
+                        .truncate()
+                        .child(title),
                 )
                 .child(
-                    controls::button(
-                        DISMISS_ID,
-                        "Dismiss",
-                        None,
-                        true,
-                        regions,
-                        Some(dismiss.activate),
-                    )
-                    .aria_label("Dismiss update banner")
-                    .track_focus(dismiss.focus)
-                    .debug_selector(|| DISMISS_ID.to_owned()),
-                ),
+                    div()
+                        .debug_selector(|| "updateNoticeHint".to_owned())
+                        .text_size(px(13.))
+                        .line_height(px(20.))
+                        .text_color(brume::SECONDARY)
+                        .child("Update with Gear Lever or download the AppImage."),
+                )
+                .child(actions),
         )
 }
 
@@ -532,15 +557,15 @@ mod tests {
     }
 
     #[cfg(all(feature = "gpui-tests", debug_assertions))]
-    #[gpui::test]
-    fn gpui_host_update_menu_and_narrow_notice_are_offline_and_preserve_focus(
+    fn update_window(
         cx: &mut gpui::TestAppContext,
+    ) -> (
+        std::rc::Rc<RefCell<crate::native_host::gpui::HostState>>,
+        &mut gpui::VisualTestContext,
     ) {
-        use std::{cell::RefCell, rc::Rc, time::Instant};
+        use std::{rc::Rc, time::Instant};
 
-        use gpui::{Modifiers, VisualTestContext, point, size};
-
-        use crate::native_host::gpui::{HostState, RuntimeCoordinator, playback_menu};
+        use crate::native_host::gpui::{HostState, RuntimeCoordinator};
 
         let mut runtime = RuntimeCoordinator::for_companion_view_test();
         let snapshot = runtime.poll().ui_snapshot;
@@ -556,6 +581,66 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             CompanionView::new(Rc::clone(&state), mailbox, window, cx)
         });
+        (state, cx)
+    }
+
+    #[cfg(all(feature = "gpui-tests", debug_assertions))]
+    #[gpui::test]
+    fn gpui_host_update_notice_uses_the_full_action_row(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, point, size};
+
+        let (state, cx) = update_window(cx);
+        {
+            let updates = &mut state.borrow_mut().updates;
+            let check = updates.manual().unwrap();
+            updates.finish(
+                check.ticket,
+                Outcome::Available(Offer {
+                    version: "1234567890.1234567890.1234567890".into(),
+                    url: "about:blank".into(),
+                }),
+            );
+        }
+        cx.simulate_resize(size(px(480.), px(540.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let notice = cx.debug_bounds(NOTICE_ID).expect("notice");
+        let release = cx.debug_bounds(RELEASE_ID).expect("release");
+        let dismiss = cx.debug_bounds(DISMISS_ID).expect("dismiss");
+        assert_eq!(dismiss.right(), notice.right() - px(16.));
+        let hint = cx.debug_bounds("updateNoticeHint").expect("update hint");
+        // GPUI's test font can wrap the hint onto a second 20 px line.
+        let extra = hint.size.height - px(20.);
+        assert!(extra == px(0.) || extra == px(20.));
+        assert_eq!(notice.size, size(px(396.), px(116.) + extra));
+        assert_eq!(
+            release.origin,
+            notice.origin + point(px(46.), px(65.) + extra)
+        );
+        assert_eq!(release.size, size(px(160.), px(36.)));
+        assert_eq!(dismiss.left(), release.right() + px(10.));
+        assert_eq!(dismiss.top(), release.top());
+        assert_eq!(dismiss.size, size(px(164.), px(36.)));
+
+        cx.simulate_click(
+            point(notice.right() - px(17.), dismiss.center().y),
+            Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds(NOTICE_ID).is_none());
+    }
+
+    #[cfg(all(feature = "gpui-tests", debug_assertions))]
+    #[gpui::test]
+    fn gpui_host_update_menu_and_narrow_notice_are_offline_and_preserve_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{
+            KeyUpEvent, Keystroke, Modifiers, PlatformInput, VisualTestContext, point, size,
+        };
+
+        use crate::native_host::gpui::playback_menu;
+
+        let (state, cx) = update_window(cx);
         cx.simulate_resize(size(px(320.), px(480.)));
         let options = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
@@ -596,10 +681,26 @@ mod tests {
         assert!(notice.bottom() < px(480.));
         let release = cx.debug_bounds(RELEASE_ID).expect("release button");
         let dismiss = cx.debug_bounds(DISMISS_ID).expect("dismiss button");
-        assert!(notice.contains(&release.center()));
-        assert!(notice.contains(&dismiss.center()));
+        assert_eq!(release.left(), notice.left() + px(46.));
+        assert_eq!(dismiss.left(), release.right() + px(10.));
+        assert_eq!(dismiss.top(), release.top());
+        assert_eq!(dismiss.right(), notice.right() - px(16.));
+        assert!(dismiss.size.width >= px(72.));
+        assert_eq!(dismiss.bottom(), notice.bottom() - px(15.));
+
         let before = state.borrow().overlay_epoch;
-        cx.simulate_click(dismiss.center(), Modifiers::default());
+        let options_focus = cx.update(|window, cx| window.focused(cx));
+        cx.simulate_keystrokes("tab");
+        let release_focus = cx.update(|window, cx| window.focused(cx));
+        assert_ne!(release_focus, options_focus);
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            assert_ne!(window.focused(cx), release_focus);
+            let keystroke = Keystroke::parse("enter").unwrap();
+            window.dispatch_keystroke(keystroke.clone(), cx);
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        });
+        assert_eq!(cx.update(|window, cx| window.focused(cx)), options_focus);
         paint(cx);
         assert!(cx.debug_bounds(NOTICE_ID).is_none());
         assert!(

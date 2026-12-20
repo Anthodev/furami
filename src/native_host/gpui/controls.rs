@@ -359,7 +359,7 @@ fn button_frame_with_tone(
 /// construction and resolves paths from the filesystem, so it is avoided here:
 /// `Window::paint_svg` receives the embedded bytes with the static path that
 /// keys the sprite atlas, which parses/rasterizes an icon once per path+size.
-fn glyph(icon: brume::Icon, size: f32, tint: Rgba) -> impl IntoElement {
+pub(super) fn glyph(icon: brume::Icon, size: f32, tint: Rgba) -> impl IntoElement + Styled {
     let path = SharedString::new_static(icon.path);
     let color: Hsla = tint.into();
     canvas(
