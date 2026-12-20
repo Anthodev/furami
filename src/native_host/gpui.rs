@@ -53,7 +53,7 @@ pub use self::hyprland::hyprland_startup_scale;
 use self::x11::{DestroyOutcome, Event, Layout, X11};
 use self::{
     chrome::ChromeState,
-    companion_view::{CompanionPaint, CompanionView},
+    companion_view::{CompanionPaint, CompanionView, PaintContent},
     hyprland::BlurOutcome,
     x11::{CompanionFacts, CompanionGeometry, FocusTarget},
 };
@@ -824,7 +824,7 @@ impl HostState {
         self.companion_mode = CompanionMode::Lost;
         self.companion_blur = None;
         self.volume.reset();
-        self.overlay_opacity = 0.;
+        self.set_overlay_opacity(0.);
         self.failure.get_or_insert(GpuiLaunchError::NativeLoss);
         // The managed root can still display save/durability decisions. The
         // loss of chrome is neither a lost media surface nor an owner ACK.
@@ -844,9 +844,22 @@ impl HostState {
         }
     }
 
+    fn accept_companion_content(&mut self, content: PaintContent) {
+        let presented = content == PaintContent::ChromeWithStats;
+        if let RuntimeCoordinator::Capture(runtime) = &mut self.runtime
+            && runtime.stats_presented() != presented
+        {
+            runtime.set_stats_presented(presented);
+        }
+    }
+
     fn set_overlay_opacity(&mut self, opacity: f32) {
         if self.overlay_opacity != opacity {
             self.overlay_opacity = opacity;
+            if opacity == 0. {
+                // Unmapping has no subsequent paint to retire the demand.
+                self.accept_companion_content(PaintContent::Blank);
+            }
             self.redraw = true;
         }
     }
@@ -1066,7 +1079,8 @@ impl HostState {
             && paint.epoch == self.overlay_epoch
             && paint.extent == extent
             && paint.popup == self.chrome.popup()
-            && (self.companion_mode == CompanionMode::Visible || paint.blank)
+            && (self.companion_mode == CompanionMode::Visible
+                || paint.content == PaintContent::Blank)
         {
             if !self
                 .x11()
@@ -1076,11 +1090,13 @@ impl HostState {
                 self.companion_geometry = None;
                 return Ok(None);
             }
-            self.companion_input_popup = if !paint.blank && !paint.hits.is_empty() {
-                paint.popup
-            } else {
-                None
-            };
+            self.accept_companion_content(paint.content);
+            self.companion_input_popup =
+                if paint.content != PaintContent::Blank && !paint.hits.is_empty() {
+                    paint.popup
+                } else {
+                    None
+                };
             // Restore only the popup that lost focus to this resize.
             // The checked transfer still requires the active, viewable family.
             if let Some(popup) = self.remap_popup_focus

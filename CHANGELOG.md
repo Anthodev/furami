@@ -27,6 +27,10 @@ We measured original frames from V4L2 capture to just before mpv submitted them 
 
 We repeated three runs: two with incomplete traces and one where the speedup ended early. For each of 14 cases, we averaged the two retained runs’ medians and p95s separately over the 60-second window `[41, 101)` after the first original frame. We calculated differences before rounding.
 
+### Features
+
+- feat(stats): show capture mode and estimated live FPS. The stats overlay shows the capture resolution and the Frame Generation, Upscaling, and Performance mode states. Upscaling reads On only while frame generation is active. With frame generation off, the visible overlay adds an estimated live FPS alongside the configured capture rate.
+
 ### Performance
 
 - perf(framegen): catch up on mpv's buffered video during live 2x playback ([ac8b4332](https://github.com/Anthodev/furami/commit/ac8b4332f94baa0cdce8e1e2216d4e7a4b3c8be8)).

@@ -32,12 +32,19 @@ const PRIMARY_WIDTH: f32 = 96.;
 const OPTIONS_WIDTH: f32 = 104.;
 const PANEL_WIDTH: f32 = 216.;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PaintContent {
+    Blank,
+    Chrome,
+    ChromeWithStats,
+}
+
 /// A completed GPUI paint, not evidence of compositor presentation. Only the
 /// native host may accept the epoch/extent and install its input region.
 pub(super) struct CompanionPaint {
     pub(super) epoch: u64,
     pub(super) extent: (u16, u16),
-    pub(super) blank: bool,
+    pub(super) content: PaintContent,
     pub(super) popup: Option<Popup>,
     pub(super) hits: Vec<HitRect>,
     /// Claim the whole input shape for a modal or a placed choice list.
@@ -893,6 +900,11 @@ impl Render for CompanionView {
             menu.reconcile(capture_menu.map(|(popup, _)| popup));
         }
         let blank = opacity <= 0.;
+        let mut content = if blank {
+            PaintContent::Blank
+        } else {
+            PaintContent::Chrome
+        };
         let modal = !blank
             && reset.is_some()
             && popup.is_some_and(|popup| popup.invoker == decisions::RESET_POPUP);
@@ -917,14 +929,18 @@ impl Render for CompanionView {
             if popup.is_none() {
                 chrome = chrome.child(self.volume_rail(window, &regions, cx));
             }
-            chrome = chrome.child(capture_context::paint(
+            let (context, stats_visible) = capture_context::paint(
                 &self.capture_context,
                 &self.state,
                 stats_hidden,
                 &regions,
                 window,
                 cx,
-            ));
+            );
+            if stats_visible {
+                content = PaintContent::ChromeWithStats;
+            }
+            chrome = chrome.child(context);
         }
         if !blank
             && enabled
@@ -1259,7 +1275,7 @@ impl Render for CompanionView {
             .children(choice_list)
             .child(paint_marker(
                 epoch,
-                blank,
+                content,
                 popup,
                 panel,
                 regions,
@@ -1338,13 +1354,14 @@ pub(super) fn measure_panel(panel: PanelBounds) -> impl IntoElement {
 
 fn paint_marker(
     epoch: u64,
-    blank: bool,
+    content: PaintContent,
     popup: Option<Popup>,
     panel: Option<PanelBounds>,
     regions: HitRegions,
     claim_backdrop: impl FnOnce() -> bool + 'static,
     view: WeakEntity<CompanionView>,
 ) -> impl IntoElement {
+    let blank = content == PaintContent::Blank;
     // A final sibling, so all the interactive elements have gone through
     // layout and paint. The marker itself has no input, color, or a11y node.
     canvas(
@@ -1383,7 +1400,7 @@ fn paint_marker(
                             *view.mailbox.borrow_mut() = Some(CompanionPaint {
                                 epoch,
                                 extent,
-                                blank,
+                                content,
                                 popup,
                                 hits,
                                 modal,

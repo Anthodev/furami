@@ -457,8 +457,33 @@ impl RifeInstallState {
     }
 }
 
+#[derive(Default)]
+struct LiveFpsProjection {
+    raw: Option<f64>,
+    display: Option<f64>,
+}
+
+impl LiveFpsProjection {
+    fn update(&mut self, sample: Option<f64>) -> bool {
+        if self.raw == sample {
+            return false;
+        }
+        self.raw = sample;
+        // Match the label's rounding exactly, only on a new estimate.
+        let display = sample
+            .filter(|value| value.is_finite() && *value > 0.)
+            .and_then(|value| format!("{value:.2}").parse::<f64>().ok())
+            .filter(|value| *value > 0.);
+        let changed = self.display != display;
+        self.display = display;
+        changed
+    }
+}
+
 struct ProductUi {
     catalog: capture_catalog::Model,
+    stats_presented: bool,
+    live_fps: LiveFpsProjection,
     frame_generation_probe: FrameGenerationProbe,
     frame_generation_gpu: Option<[u8; 16]>,
     rife_install: RifeInstallState,
@@ -497,6 +522,8 @@ impl Default for ProductUi {
     fn default() -> Self {
         Self {
             catalog: capture_catalog::Model::default(),
+            stats_presented: false,
+            live_fps: LiveFpsProjection::default(),
             frame_generation_probe: FrameGenerationProbe::default(),
             frame_generation_gpu: None,
             rife_install: RifeInstallState::default(),
@@ -1745,6 +1772,7 @@ impl CaptureRuntime {
             .collect::<Vec<_>>()
             .join(".");
         projection::StreamStats {
+            live_fps: self.ui.live_fps.display,
             identity_text: format!(
                 "USB {:04x}:{:04x}\nController {} / ports {} / serial {}",
                 identity.vendor_id(),
@@ -2484,6 +2512,18 @@ impl CaptureRuntime {
         self.dirty = true;
         self.poll()
     }
+    pub(crate) fn stats_presented(&self) -> bool {
+        self.ui.stats_presented
+    }
+
+    pub(crate) fn set_stats_presented(&mut self, presented: bool) {
+        if !presented && let Some(engine) = &self.engine {
+            // Retire the epoch even if chrome returns before the next poll.
+            engine.runner().live_fps(false);
+        }
+        self.ui.stats_presented = presented;
+    }
+
     pub(crate) fn set_stats_hidden(&mut self, hidden: bool) -> UiUpdate {
         if self.persistence.mutations_open() {
             self.persistence.set_stats_hidden_preference(hidden);
@@ -4078,6 +4118,14 @@ impl CaptureRuntime {
         let native = engine.runner_mut().take_native_update();
         let identity = engine.model().state_identity();
         let active_playback = engine.model().active().map(|active| active.playback());
+        let sample = engine.runner().live_fps(
+            self.ui.stats_presented
+                && !self.persistence.preferences().stats_hidden
+                && engine.model().phase() == ProductPhase::Active
+                && active_playback == Some(PlaybackState::Live)
+                && engine.frame_generation().0 == FrameGenerationMode::Off,
+        );
+        self.dirty |= self.ui.live_fps.update(sample);
         let prepared_paused = prepared_paused_presentation(engine.model(), native.attempt);
         let stamp = (
             identity,
@@ -8440,6 +8488,26 @@ mod tests {
             .or(runtime.ui.snapshot.as_deref())
             .expect("product snapshot published");
         serde_json::to_value(snapshot).unwrap()
+    }
+
+    #[test]
+    fn live_fps_projection_only_changes_at_display_precision() {
+        let mut fps = LiveFpsProjection::default();
+        assert!(fps.update(Some(59.9401)));
+        assert_eq!(fps.display, Some(59.94));
+        assert!(!fps.update(Some(59.9402)));
+        assert!(!fps.update(Some(59.9402)));
+        assert!(fps.update(Some(59.946)));
+        assert_eq!(fps.display, Some(59.95));
+        assert!(fps.update(None));
+        assert_eq!(fps.display, None);
+        for value in [0.001, 0., -1., f64::NAN, f64::INFINITY] {
+            assert!(!fps.update(Some(value)));
+            assert_eq!(fps.display, None);
+        }
+        // Formatting rounds exact ties to even.
+        assert!(fps.update(Some(1.125)));
+        assert_eq!(fps.display, Some(1.12));
     }
 
     #[test]

@@ -273,6 +273,44 @@ mod tests {
     use super::*;
     use gpui::{point, px};
 
+    #[cfg(feature = "gpui-tests")]
+    #[test]
+    fn live_fps_demand_ends_at_fade_completion_and_waits_for_stats_paint() {
+        use super::super::{HostState, PaintContent, RuntimeCoordinator};
+        use crate::ui::runtime::CaptureRuntime;
+
+        let (runtime, cleanup) = CaptureRuntime::for_frame_generation_gpu_test();
+        let mut host = HostState::new(RuntimeCoordinator::Capture(runtime), None, "");
+        let presented = |host: &HostState| matches!(&host.runtime, RuntimeCoordinator::Capture(runtime) if runtime.stats_presented());
+        let start = Instant::now();
+        host.chrome.reconcile(true, None, start);
+        host.chrome.auto_hide = true;
+        host.chrome.reconcile_holds(start);
+        let hidden = start + IDLE + FADE_DURATION;
+        let fading = host.chrome.opacity(hidden - FADE_DURATION / 2);
+        host.set_overlay_opacity(fading);
+        assert!(!presented(&host));
+        host.accept_companion_content(PaintContent::ChromeWithStats);
+        assert!(presented(&host));
+        let opacity = host.chrome.opacity(hidden);
+        assert_eq!(opacity, 0.);
+        host.set_overlay_opacity(opacity);
+        assert!(!presented(&host));
+
+        host.chrome.pointer(point(px(20.), px(20.)), hidden);
+        let revealed = host.chrome.opacity(hidden + FADE_DURATION);
+        host.set_overlay_opacity(revealed);
+        assert!(!presented(&host));
+        host.accept_companion_content(PaintContent::ChromeWithStats);
+        assert!(presented(&host));
+        host.accept_companion_content(PaintContent::Chrome);
+        assert!(!presented(&host));
+        let RuntimeCoordinator::Capture(runtime) = &mut host.runtime else {
+            unreachable!()
+        };
+        cleanup(runtime);
+    }
+
     #[test]
     fn gpui_host_stationary_pointer_cannot_postpone_fade() {
         let start = Instant::now();

@@ -2,7 +2,7 @@
 
 use super::controller::{
     BackendCommand, BackendEvent, BackendObservation, BackendUnavailable, CatchUp,
-    FrameGenerationSample, MediaError, OwnerBackend, PauseObservation, PreparedTreatments,
+    FrameGenerationSample, LiveFps, MediaError, OwnerBackend, PauseObservation, PreparedTreatments,
     RequestId, RuntimeMediaObservation, StopFlag, SurfaceToken,
 };
 use super::frame_generation::{FrameGenerationMode, FrameGenerationPlan};
@@ -690,6 +690,7 @@ enum Pending {
         expected: bool,
     },
     Metadata(usize),
+    LiveFps(u64, Instant),
     FrameGenerationMetadata(u64, Instant),
     RifeDropCount(RifeDropCounter),
     FrameGenerationReset {
@@ -729,6 +730,7 @@ impl Pending {
             Self::Metadata(0) => c"video-params",
             Self::Metadata(_) => c"container-fps",
             Self::FrameGenerationMetadata(..) => FRAME_GENERATION_METADATA,
+            Self::LiveFps(..) => c"estimated-vf-fps",
             Self::RifeDropCount(counter) => counter.property(),
             Self::RendererRead { property, .. } => super::render_catalog::native_name(property),
             Self::Diagnostic { field, .. } => field.property(),
@@ -812,6 +814,8 @@ pub(crate) struct MpvBackend {
     nominal_rate_source: Source,
     frame_generation: Option<FrameGenerationPlan>,
     pulse: catch_up::Pulse,
+    live_fps: Option<LiveFps>,
+    next_fps_poll: Option<Instant>,
     rife_live_trace: Option<RifeLiveTrace>,
     audio: AudioSelection,
     audio_backend: super::loopback::AudioBackend,
@@ -929,6 +933,8 @@ impl MpvBackend {
             nominal_rate_source: Source::MpvContainerFps,
             frame_generation: None,
             pulse: catch_up::Pulse::Ready,
+            live_fps: None,
+            next_fps_poll: None,
             rife_live_trace: None,
             audio,
             audio_backend: Default::default(),
@@ -1754,8 +1760,8 @@ impl MpvBackend {
             }
             return Ok(BackendEvent::Other);
         };
-        if matches!(pending, Pending::RifeDropCount(_)) {
-            // Trace cookies are consumed only by property_reply_event.
+        if matches!(pending, Pending::LiveFps(..) | Pending::RifeDropCount(_)) {
+            // Telemetry cookies are consumed only by property_reply_event.
             return Ok(BackendEvent::Other);
         }
         if let Pending::FrameGenerationReset {
@@ -1859,6 +1865,7 @@ impl MpvBackend {
             | Pending::RendererSet { .. }
             | Pending::RendererPause { .. }
             | Pending::Diagnostic { .. }
+            | Pending::LiveFps(..)
             | Pending::FrameGenerationMetadata(..)
             | Pending::RifeDropCount(_)
             | Pending::FrameGenerationReset { .. } => {
@@ -2055,6 +2062,30 @@ impl MpvBackend {
             return Ok(BackendEvent::Other);
         };
         match self.pending[index].1 {
+            Pending::LiveFps(epoch, requested_at) => {
+                // Invalid telemetry must never fail playback or enter the normal reply log.
+                self.live_fps = if error < 0 {
+                    None
+                } else {
+                    // SAFETY: Caller supplies the active property reply payload.
+                    match unsafe { self.property_reply_payload(id, data) } {
+                        Ok((name, Some(NodeValue::Double(value))))
+                            if name.as_c_str() == c"estimated-vf-fps"
+                                && value.is_finite()
+                                && value > 0.0 =>
+                        {
+                            Some(LiveFps {
+                                epoch,
+                                requested_at,
+                                value,
+                            })
+                        }
+                        _ => None,
+                    }
+                };
+                self.pending.swap_remove(index);
+                return Ok(BackendEvent::Other);
+            }
             Pending::RifeDropCount(counter) => {
                 let count = if error < 0 {
                     None
@@ -2251,6 +2282,7 @@ impl MpvBackend {
                     && matches!(
                         pending,
                         Pending::Diagnostic { .. }
+                            | Pending::LiveFps(..)
                             | Pending::FrameGenerationMetadata(..)
                             | Pending::RendererRead { .. }
                             | Pending::RendererSet { .. }
@@ -2762,6 +2794,34 @@ impl OwnerBackend for MpvBackend {
             .as_ref()
             .map(FrameGenerationPlan::input_rate)
     }
+    fn live_fps(&mut self, epoch: Option<u64>, now: Instant) -> Option<LiveFps> {
+        let Some(epoch) = epoch.filter(|_| {
+            self.video_started
+                && !self.video_ended
+                && !self.paused
+                && self.frame_generation.is_none()
+        }) else {
+            self.live_fps = None;
+            return None;
+        };
+        self.live_fps = self.live_fps.filter(|s| s.epoch == epoch && s.fresh(now));
+        if self.next_fps_poll.is_none_or(|next| now >= next)
+            && !self
+                .pending
+                .iter()
+                .any(|(_, p)| matches!(p, Pending::LiveFps(..)))
+        {
+            self.next_fps_poll = Some(now + Duration::from_secs(1));
+            if self
+                .get(c"estimated-vf-fps", Pending::LiveFps(epoch, now))
+                .is_err()
+            {
+                self.live_fps = None;
+            }
+        }
+        self.live_fps
+    }
+
     fn refresh_frame_generation(&mut self, epoch: u64) -> bool {
         // Keep one outstanding read. A missed poll breaks catch-up stability,
         // not the independent attestation window for video readiness.
@@ -4585,6 +4645,53 @@ mod reply_tests {
         backend.last_internal = u64::MAX;
         assert!(!backend.refresh_frame_generation(3));
         assert!(backend.pending.is_empty());
+    }
+
+    #[test]
+    fn live_fps_bounds_requests_and_invalidates_old_replies() {
+        let mut backend = backend();
+        backend.video_started = true;
+        backend.property_requests = Some(Vec::new());
+        let start = Instant::now();
+        let poll = |backend: &mut MpvBackend, ms, epoch| {
+            backend.live_fps(epoch, start + Duration::from_millis(ms))
+        };
+        assert_eq!(poll(&mut backend, 0, Some(1)), None);
+        let id = backend.pending[0].0;
+        assert_eq!(poll(&mut backend, 3000, Some(1)), None);
+        assert_eq!(backend.property_requests.as_ref().unwrap().len(), 1);
+        let reply = |backend: &mut MpvBackend, id, fps| {
+            let mut node = MpvNode {
+                format: MPV_FORMAT_DOUBLE,
+                value: MpvNodeValue { double: fps },
+            };
+            let mut property = MpvPropertyEvent {
+                name: c"estimated-vf-fps".as_ptr(),
+                format: 6,
+                data: ptr::from_mut(&mut node).cast(),
+            };
+            // SAFETY: The property and its DOUBLE node outlive dispatch.
+            unsafe { backend.property_reply_event(id, 0, ptr::from_mut(&mut property).cast()) }
+                .unwrap();
+        };
+        reply(&mut backend, id, 59.9);
+        assert_eq!(poll(&mut backend, 3010, Some(1)), None);
+        let id = backend.pending[0].0;
+        reply(&mut backend, id, 59.9);
+        assert_eq!(poll(&mut backend, 4009, Some(1)).unwrap().value, 59.9);
+        assert!(backend.pending.is_empty());
+        poll(&mut backend, 4010, Some(1));
+        let id = backend.pending[0].0;
+        backend.paused = true;
+        assert_eq!(poll(&mut backend, 4011, None), None);
+        backend.paused = false;
+        reply(&mut backend, id, 59.9);
+        assert_eq!(poll(&mut backend, 5010, Some(3)), None);
+        for (i, fps) in [f64::NAN, f64::INFINITY, 0.0, -1.0].into_iter().enumerate() {
+            let id = backend.pending[0].0;
+            reply(&mut backend, id, fps);
+            assert_eq!(poll(&mut backend, 6010 + i as u64 * 1000, Some(3)), None);
+        }
     }
 
     #[test]

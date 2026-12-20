@@ -143,6 +143,7 @@ pub(crate) struct Selection {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StreamStats {
+    pub live_fps: Option<f64>,
     pub identity_text: String,
     pub input_policy: String,
     pub size: Size,

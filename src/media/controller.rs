@@ -4,7 +4,7 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError},
     },
     thread::{self, Thread},
@@ -200,7 +200,21 @@ pub(crate) struct Snapshot {
     /// unsuccessful operation must not hide this bounded health event.
     pub treatment_fault: Option<TreatmentSnapshot>,
     pub diagnostics: Option<RuntimeMediaObservation>,
+    pub live_fps: Option<LiveFps>,
     pub frame_generation: FrameGenerationStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LiveFps {
+    pub epoch: u64,
+    pub requested_at: Instant,
+    pub value: f64,
+}
+
+impl LiveFps {
+    pub fn fresh(self, now: Instant) -> bool {
+        now.saturating_duration_since(self.requested_at) < Duration::from_secs(2)
+    }
 }
 
 /// Cold owner facts only; neither backend configuration requests nor readiness.
@@ -260,6 +274,8 @@ pub(crate) struct StopFlag {
     audio_cancel: Arc<AtomicBool>,
     // Latch before enqueue: a pause can be behind a slow control reply.
     pause_requested: AtomicBool,
+    // UI is the sole writer. Odd epochs request sampling; even epochs hide it.
+    stats_epoch: AtomicU64,
     output: Mutex<Option<OutputPlan>>,
 }
 impl StopFlag {
@@ -269,6 +285,7 @@ impl StopFlag {
             reason: Mutex::new(None),
             audio_cancel: Arc::new(AtomicBool::new(false)),
             pause_requested: AtomicBool::new(false),
+            stats_epoch: AtomicU64::new(0),
             output: Mutex::new(None),
         }
     }
@@ -431,6 +448,9 @@ pub(crate) trait OwnerBackend {
     /// property read is allowed once external audio can be opening or active.
     fn refresh_pause(&mut self) -> Result<Option<bool>, MediaError>;
     fn refresh_observed(&mut self, started: bool) -> Result<Option<ObservedFacts>, MediaError>;
+    fn live_fps(&mut self, _epoch: Option<u64>, _now: Instant) -> Option<LiveFps> {
+        None
+    }
     fn frame_generation_rate(&self) -> Option<crate::domain::capture::FrameRate> {
         None
     }
@@ -758,6 +778,7 @@ impl OwnerEndpoint {
                     audio_epoch: None,
                     treatments: None,
                     treatment_fault: None,
+                    live_fps: None,
                     diagnostics: None,
                     frame_generation: FrameGenerationStatus::Off,
                 };
@@ -950,6 +971,15 @@ impl OwnerEndpoint {
         }
     }
 
+    pub(crate) fn stats_epoch(&self, enabled: bool) -> Option<u64> {
+        let epoch = &self.stop_flag.stats_epoch;
+        let mut current = epoch.load(Ordering::Relaxed);
+        if (current % 2 == 1) != enabled {
+            current = current.wrapping_add(1);
+            epoch.store(current, Ordering::Release);
+        }
+        enabled.then_some(current)
+    }
     pub(crate) fn take_snapshot(&self) -> Option<Snapshot> {
         self.latest.try_lock().ok().and_then(|mut slot| slot.take())
     }
@@ -1553,7 +1583,18 @@ fn run_owner<B: OwnerBackend>(
                 wake_at = backend.catch_up(now, action)?;
             }
         }
-        if snapshot.readiness != previous_readiness
+        let previous_fps = snapshot.live_fps;
+        if drained && frame_generation.is_none() && input.capture().is_some() {
+            let epoch = stop.stats_epoch.load(Ordering::Acquire);
+            let enabled = epoch % 2 == 1
+                && snapshot.readiness == Some(OpenReadiness::Live)
+                && snapshot.stream_ended.is_none()
+                && snapshot.pause.is_some_and(|pause| !pause.paused)
+                && !matches!(pending, Some((_, InFlight::SetPaused { .. })));
+            snapshot.live_fps = backend.live_fps(enabled.then_some(epoch), Instant::now());
+        }
+        if snapshot.live_fps != previous_fps
+            || snapshot.readiness != previous_readiness
             || snapshot.frame_generation != previous_frame_generation
         {
             publish(latest, snapshot);
@@ -4135,6 +4176,7 @@ mod recovery_readiness_tests {
             audio_epoch: None,
             treatments: None,
             treatment_fault: None,
+            live_fps: None,
             diagnostics: None,
             frame_generation: FrameGenerationStatus::Off,
         }

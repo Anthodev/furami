@@ -2,7 +2,7 @@
 
 use super::{
     controller::{
-        Generation, MediaError, OwnerEndpoint, PlaybackIntent, PreparedTreatments,
+        Generation, LiveFps, MediaError, OwnerEndpoint, PlaybackIntent, PreparedTreatments,
         RuntimeMediaObservation, SessionConfig, Snapshot, SurfaceToken, TreatmentSnapshot,
         TreatmentStatus,
     },
@@ -95,6 +95,7 @@ pub(crate) struct GateRunner {
     owner_ack_failed: bool,
     ended: bool,
     audio: AudioAvailability,
+    live_fps: Option<(Generation, LiveFps)>,
     diagnostics: Option<RuntimeMediaObservation>,
     receipt_timing: Option<ReceiptTimingFacts>,
     pub(crate) report: String,
@@ -155,6 +156,7 @@ impl GateRunner {
             owner_ack_failed: false,
             ended: false,
             audio: AudioAvailability::Disabled,
+            live_fps: None,
             diagnostics: None,
             receipt_timing: None,
             report: String::new(),
@@ -188,6 +190,16 @@ impl GateRunner {
     }
     pub(crate) fn owner_ack_failed(&self) -> bool {
         self.owner_ack_failed
+    }
+    pub(crate) fn live_fps(&self, enabled: bool) -> Option<f64> {
+        let enabled =
+            enabled && self.verified && self.state.phase() == GatePhase::Ready && !self.ended;
+        let epoch = self.endpoint.as_ref()?.stats_epoch(enabled)?;
+        let (generation, sample) = self.live_fps?;
+        (generation.get() == self.key?.attempt.get()
+            && sample.epoch == epoch
+            && sample.fresh(std::time::Instant::now()))
+        .then_some(sample.value)
     }
     pub(crate) fn diagnostics_observation(&self) -> Option<&RuntimeMediaObservation> {
         let key = self.key?;
@@ -503,6 +515,10 @@ impl GateRunner {
         if snapshot.generation.get() != key.attempt.get() {
             return None;
         }
+        self.live_fps = snapshot
+            .live_fps
+            .filter(|_| snapshot.stream_ended.is_none() && snapshot.failure.is_none())
+            .map(|sample| (snapshot.generation, sample));
         match &snapshot.diagnostics {
             Some(observation) if observation.generation != key.attempt.get() => {}
             observation => self.diagnostics.clone_from(observation),
@@ -2591,6 +2607,7 @@ mod tests {
             audio,
             treatment_fault: None,
             frame_generation: FrameGenerationStatus::Off,
+            live_fps: None,
             diagnostics: None,
         }
     }
@@ -2674,6 +2691,33 @@ mod tests {
         stopped(runner);
         runner.native_released(attempt);
         runner.poll();
+    }
+
+    #[test]
+    fn live_fps_rejects_stale_generations_and_replies_after_hiding() {
+        let settings = settings();
+        let (mut runner, _drivers) = runner_for_snapshot(&settings);
+        let mut current = snapshot(&settings, AudioAvailability::Disabled);
+        assert!(verify_snapshot(&mut runner, &current));
+        assert_eq!(runner.live_fps(true), None);
+        let sample = LiveFps {
+            epoch: 1,
+            requested_at: std::time::Instant::now(),
+            value: 59.94,
+        };
+        current.live_fps = Some(sample);
+        runner.snapshot(current.clone());
+        assert_eq!(runner.live_fps(true), Some(59.94));
+        let mut foreign = current.clone();
+        foreign.generation = Generation::new(2).unwrap();
+        foreign.live_fps = None;
+        runner.snapshot(foreign);
+        assert_eq!(runner.live_fps(true), Some(59.94));
+        assert_eq!(runner.live_fps(false), None);
+        runner.snapshot(current);
+        assert_eq!(runner.live_fps(true), None);
+        retire_snapshot_runner(&mut runner);
+        assert_eq!(runner.live_fps(true), None);
     }
 
     #[test]

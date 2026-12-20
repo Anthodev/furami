@@ -40,7 +40,8 @@ use gpui::{
     Stateful, TransformationMatrix, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 
-use crate::ui::projection::Snapshot;
+use crate::media::frame_generation::{FrameGenerationMode, FrameGenerationStatus};
+use crate::ui::projection::{FrameGeneration, Snapshot, StreamStats};
 
 use super::{
     HostState, brume,
@@ -168,7 +169,7 @@ pub(super) fn capture_incident(snapshot: &Snapshot) -> bool {
         || !snapshot.recovery.candidates.is_empty()
 }
 
-/// Render the bottom-left context and the capture incident below the ribbon.
+/// Render the bottom-left context and report whether it includes stream statistics.
 ///
 /// Returns an empty element when the block must not paint. The caller decides
 /// whether chrome is painted at all (opacity/blank), exactly like the top
@@ -181,11 +182,11 @@ pub(super) fn paint(
     regions: &HitRegions,
     window: &Window,
     cx: &mut Context<CompanionView>,
-) -> Div {
+) -> (Div, bool) {
     let state = host.borrow();
     let snapshot = state.view.snapshot.as_deref();
     if suppressed(&state, snapshot) {
-        return div();
+        return (div(), false);
     }
     let diagnostic = state.view.diagnostic.as_str();
     let incident = snapshot.is_some_and(capture_incident);
@@ -294,16 +295,31 @@ pub(super) fn paint(
     }
 
     // Recovery snapshots may still carry the last confirmed stream's settings.
-    if !stats_hidden
+    let stats_visible = if !stats_hidden
         && !incident
-        && let Some(stats) = snapshot.and_then(|snapshot| snapshot.stream_stats.as_ref())
+        && let Some(snapshot) = snapshot
+        && let Some(stats) = snapshot.stream_stats.as_ref()
     {
         children.push(
-            label(stats_text(stats), Tone::Note, true)
-                .w_full()
-                .into_any_element(),
+            label(
+                stats_text(
+                    stats,
+                    &snapshot.frame_generation,
+                    stats_describe_active_set(
+                        snapshot.applied.is_some(),
+                        snapshot.product_phase.as_str(),
+                    ),
+                ),
+                Tone::Note,
+                true,
+            )
+            .w_full()
+            .into_any_element(),
         );
-    }
+        true
+    } else {
+        false
+    };
 
     let margin = brume::WINDOW_MARGIN;
     let width = (f32::from(window.viewport_size().width) - 2. * margin).max(1.);
@@ -319,7 +335,7 @@ pub(super) fn paint(
     // Both columns anchor to the chrome box, which fills the viewport. The
     // root must cover that box: a zero-height block-flow wrapper would resolve
     // the bottom-anchored column against the window top instead.
-    div()
+    let block = div()
         .absolute()
         .inset_0()
         .when(!children.is_empty(), |root| {
@@ -344,7 +360,8 @@ pub(super) fn paint(
                     .children(recovery),
                 "capture-context-recovery",
             ))
-        })
+        });
+    (block, stats_visible)
 }
 
 /// Attach a layout probe selector in test builds only; a no-op otherwise, so
@@ -569,29 +586,120 @@ fn label(text: impl Into<SharedString>, tone: Tone, enabled: bool) -> Div {
         .child(text)
 }
 
+/// `on`/`off` label for a requested mode or a projected switch.
+fn on_off(enabled: bool) -> &'static str {
+    if enabled { "on" } else { "off" }
+}
+
+/// Whether this snapshot's `stream_stats` and `frame_generation` describe
+/// one verified active set, so they may be shown as a single summary.
+///
+/// `stream_stats` is projected from the active applied settings, else the
+/// recovery, last-valid or draft settings, while `frame_generation` already
+/// describes an opening demand during its pending transition — and before
+/// the first stream both are only draft settings. Presenting them together
+/// would read as one active set when they may describe different settings,
+/// so the treatment summary is reserved for snapshots that prove a single
+/// set: a verified `applied` selection is projected and the phase is one
+/// of the `ProductState::Active` phases (`Active`/`Paused`/`PausePending`),
+/// where no opening is pending and the FG effect comes from the verified
+/// lease (or its Off fallback) for that same applied capture. Display-only
+/// gate; it never decides action legality.
+fn stats_describe_active_set(applied_present: bool, product_phase: &str) -> bool {
+    applied_present && matches!(product_phase, "Active" | "Paused" | "PausePending")
+}
+
+/// The nominal capture mode sent to the capture device, or a placeholder
+/// when it is unknown, rather than a bogus `0×0`.
+///
+/// `stats.size` is `settings.video.mode.size` of the settings projected
+/// into `StreamStats`: the mode the Resolution selector asks the capture
+/// card for, before any renderer scaling or frame-generation intermediate
+/// sizing — never a measured HDMI timing and never the output size, which
+/// no snapshot field projects.
+fn capture_mode_size_text(stats: &StreamStats) -> String {
+    if stats.size.width > 0 && stats.size.height > 0 {
+        format!("{}×{}", stats.size.width, stats.size.height)
+    } else {
+        "—×—".to_owned()
+    }
+}
+
+/// The capture-mode/treatment summary line of the statistics block, shown
+/// only for a verified active set ([`stats_describe_active_set`]). The
+/// capture mode lives here, once, instead of on the Input policy line.
+///
+/// `FG` reflects the user-requested mode (`requested`), exactly like the
+/// selector/ribbon toggle, never the effective `status` (which only a
+/// rising production counter may raise). `Performance mode` is the
+/// persisted per-source profile value, shown as stored even while FG is
+/// Off. `Upscaling` reads `on` only while FG is actually generating: the
+/// persisted switch must be on, FG must be requested (a stale `Generating`
+/// beside a requested Off is incoherent), and the projected effective
+/// `status` must be `Generating`. Off, starting, waiting, unavailable
+/// or merely requested all read `off`; this display gate never changes
+/// the persisted switch.
+fn capture_mode_treatment_text(stats: &StreamStats, frame_generation: &FrameGeneration) -> String {
+    let upscaling_active = frame_generation.upscaling
+        && frame_generation.requested != FrameGenerationMode::Off
+        && matches!(frame_generation.status, FrameGenerationStatus::Generating);
+    format!(
+        "Capture mode {} · FG {} · Upscaling {} · Performance mode {}",
+        capture_mode_size_text(stats),
+        on_off(frame_generation.requested != FrameGenerationMode::Off),
+        on_off(upscaling_active),
+        on_off(frame_generation.performance),
+    )
+}
+
 /// The structured statistics block. The human FPS label is the only decimal
 /// conversion here; it is derived from the projected rational and never feeds a
-/// dispatch.
-fn stats_text(stats: &crate::ui::projection::StreamStats) -> String {
-    format!(
-        "{}\nInput policy: {} · {}×{} · {}\nResolved input: {}\nAudio {}: {}",
-        stats.identity_text,
-        stats.input_policy,
-        stats.size.width,
-        stats.size.height,
-        super::controls::rate_fps(&stats.rate.text),
-        stats.resolved_input,
-        if stats.audio_enabled {
-            "enabled"
-        } else {
-            "disabled (retained)"
-        },
-        if stats.audio_input_label.is_empty() {
-            "none"
-        } else {
-            stats.audio_input_label.as_str()
-        },
-    )
+/// dispatch. It stays the nominal capture rate: no measured throughput or
+/// latency is projected in this snapshot, so none is claimed here.
+///
+/// Outside a verified active set the treatment summary is hidden and the
+/// capture-mode size stays on the Input policy line, as before: `stats`
+/// and `frame_generation` may then describe different settings sets.
+fn stats_text(stats: &StreamStats, frame_generation: &FrameGeneration, active_set: bool) -> String {
+    let audio_state = if stats.audio_enabled {
+        "enabled"
+    } else {
+        "disabled (retained)"
+    };
+    let audio_label = if stats.audio_input_label.is_empty() {
+        "none"
+    } else {
+        stats.audio_input_label.as_str()
+    };
+    let mut fps = super::controls::rate_fps(&stats.rate.text);
+    if active_set {
+        if frame_generation.requested == FrameGenerationMode::Off
+            && let Some(value) = stats.live_fps
+        {
+            fps.push_str(&format!(" · Live FPS (est.): {value:.2}"));
+        }
+        format!(
+            "{}\nInput policy: {} · {}\n{}\nResolved input: {}\nAudio {}: {}",
+            stats.identity_text,
+            stats.input_policy,
+            fps,
+            capture_mode_treatment_text(stats, frame_generation),
+            stats.resolved_input,
+            audio_state,
+            audio_label,
+        )
+    } else {
+        format!(
+            "{}\nInput policy: {} · {} · {}\nResolved input: {}\nAudio {}: {}",
+            stats.identity_text,
+            stats.input_policy,
+            capture_mode_size_text(stats),
+            fps,
+            stats.resolved_input,
+            audio_state,
+            audio_label,
+        )
+    }
 }
 
 impl HostState {
@@ -632,6 +740,8 @@ impl HostState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::frame_generation::FrameGenerationStatus;
+    use crate::ui::projection::{Rate, Size};
 
     #[test]
     fn gpui_host_recovery_panel_leaves_the_volume_column_clear_at_minimum_width() {
@@ -693,6 +803,224 @@ mod tests {
             assert_eq!(decode_recovery_key(key), None, "{key:?}");
         }
     }
+
+    fn gpui_host_capture_context_stats_fixture() -> StreamStats {
+        StreamStats {
+            live_fps: None,
+            identity_text: "USB 1234:5678\nController 0 / ports 1 / serial none".into(),
+            input_policy: "Auto".into(),
+            size: Size {
+                width: 1920,
+                height: 1080,
+            },
+            rate: Rate {
+                numerator: 60,
+                denominator: 1,
+                text: "60/1".into(),
+            },
+            resolved_input: "NV12 (auto)".into(),
+            audio_enabled: false,
+            audio_input_label: String::new(),
+        }
+    }
+
+    fn gpui_host_capture_context_fg_fixture(
+        requested: FrameGenerationMode,
+        upscaling: bool,
+        performance: bool,
+    ) -> FrameGeneration {
+        FrameGeneration {
+            requested,
+            upscaling,
+            performance,
+            ..FrameGeneration::default()
+        }
+    }
+
+    #[test]
+    fn live_fps_is_distinct_from_nominal_and_only_shown_for_active_fg_off() {
+        let mut stats = gpui_host_capture_context_stats_fixture();
+        let mut fg = FrameGeneration::default();
+        assert!(!stats_text(&stats, &fg, true).contains("Live FPS"));
+        stats.live_fps = Some(59.94);
+        assert!(stats_text(&stats, &fg, true).contains("60 FPS · Live FPS (est.): 59.94"));
+        assert!(!stats_text(&stats, &fg, false).contains("Live FPS"));
+        fg.requested = FrameGenerationMode::Twice;
+        assert!(!stats_text(&stats, &fg, true).contains("Live FPS"));
+    }
+
+    #[test]
+    fn gpui_host_capture_context_stats_active_set_moves_capture_mode_out_of_input_policy() {
+        let mut fg = gpui_host_capture_context_fg_fixture(FrameGenerationMode::Twice, true, false);
+        fg.status = FrameGenerationStatus::Generating;
+        let text = stats_text(&gpui_host_capture_context_stats_fixture(), &fg, true);
+        assert_eq!(
+            text,
+            "USB 1234:5678\nController 0 / ports 1 / serial none\n\
+             Input policy: Auto · 60 FPS\n\
+             Capture mode 1920×1080 · FG on · Upscaling on · Performance mode off\n\
+             Resolved input: NV12 (auto)\n\
+             Audio disabled (retained): none"
+        );
+        // The capture mode is shown exactly once, on its own line.
+        assert_eq!(text.matches("1920×1080").count(), 1);
+        assert!(!text.contains("Output"), "{text:?}");
+    }
+
+    #[test]
+    fn gpui_host_capture_context_stats_permute_capture_mode_flags_independently() {
+        // All 8 combinations, with a Generating effective status: each flag
+        // bit toggles only its own label, except that Upscaling reads on
+        // only when it is also requested (Requested Off beside a stale
+        // Generating status is incoherent and reads off).
+        // The literal on/off wording is pinned by the tests around this one.
+        let stats = gpui_host_capture_context_stats_fixture();
+        for bits in 0..8_u8 {
+            let (fg_on, upscaling, performance) = (bits & 4 != 0, bits & 2 != 0, bits & 1 != 0);
+            let requested = if fg_on {
+                FrameGenerationMode::Twice
+            } else {
+                FrameGenerationMode::Off
+            };
+            let mut fg = gpui_host_capture_context_fg_fixture(requested, upscaling, performance);
+            fg.status = FrameGenerationStatus::Generating;
+            let line = capture_mode_treatment_text(&stats, &fg);
+            assert_eq!(
+                line,
+                format!(
+                    "Capture mode 1920×1080 · FG {} · Upscaling {} · Performance mode {}",
+                    on_off(fg_on),
+                    on_off(fg_on && upscaling),
+                    on_off(performance)
+                )
+            );
+            assert_eq!(stats_text(&stats, &fg, true).matches(&line).count(), 1);
+        }
+    }
+
+    #[test]
+    fn gpui_host_capture_context_stats_fg_reflects_requested_not_effective_status() {
+        let stats = gpui_host_capture_context_stats_fixture();
+        // Requested 2× while nothing generates yet: FG reads on, like the
+        // selector does, never from the effective status.
+        let mut fg = gpui_host_capture_context_fg_fixture(FrameGenerationMode::Twice, false, false);
+        assert!(capture_mode_treatment_text(&stats, &fg).contains("FG on ·"));
+        // Requested Off while a stale Generating status is still projected:
+        // FG reads off, as does Upscaling (requested Off must never read
+        // on, even beside a stale Generating status), without hiding the
+        // persisted Performance mode switch.
+        fg.requested = FrameGenerationMode::Off;
+        fg.status = FrameGenerationStatus::Generating;
+        fg.upscaling = true;
+        fg.performance = true;
+        assert_eq!(
+            capture_mode_treatment_text(&stats, &fg),
+            "Capture mode 1920×1080 · FG off · Upscaling off · Performance mode on"
+        );
+    }
+
+    #[test]
+    fn gpui_host_capture_context_stats_upscaling_only_on_while_generating() {
+        use crate::media::frame_generation::FrameGenerationUnavailable;
+
+        let stats = gpui_host_capture_context_stats_fixture();
+        // Persisted switch conserved while FG is Off: reads off, like the
+        // Off effective status, and never turns the persisted value on.
+        let fg = gpui_host_capture_context_fg_fixture(FrameGenerationMode::Off, true, true);
+        assert_eq!(
+            capture_mode_treatment_text(&stats, &fg),
+            "Capture mode 1920×1080 · FG off · Upscaling off · Performance mode on"
+        );
+        // Requested but not yet (or no longer) generating: FG reads on from
+        // the request, Upscaling stays off in every non-Generating state,
+        // including the Unavailable fallback.
+        for status in [
+            FrameGenerationStatus::Off,
+            FrameGenerationStatus::Starting,
+            FrameGenerationStatus::WaitingForRepeatedFrames,
+            FrameGenerationStatus::WaitingForMotion,
+            FrameGenerationStatus::Unavailable(FrameGenerationUnavailable::MissingGpu),
+        ] {
+            let mut fg =
+                gpui_host_capture_context_fg_fixture(FrameGenerationMode::Twice, true, false);
+            fg.status = status;
+            assert_eq!(
+                capture_mode_treatment_text(&stats, &fg),
+                "Capture mode 1920×1080 · FG on · Upscaling off · Performance mode off",
+                "{status:?}"
+            );
+        }
+        // Actually generating: the persisted switch alone decides on/off.
+        let mut fg = gpui_host_capture_context_fg_fixture(FrameGenerationMode::Twice, true, false);
+        fg.status = FrameGenerationStatus::Generating;
+        assert_eq!(
+            capture_mode_treatment_text(&stats, &fg),
+            "Capture mode 1920×1080 · FG on · Upscaling on · Performance mode off"
+        );
+        fg.upscaling = false;
+        assert_eq!(
+            capture_mode_treatment_text(&stats, &fg),
+            "Capture mode 1920×1080 · FG on · Upscaling off · Performance mode off"
+        );
+    }
+
+    #[test]
+    fn gpui_host_capture_context_stats_placeholder_when_capture_mode_unknown() {
+        let mut stats = gpui_host_capture_context_stats_fixture();
+        for (width, height) in [(0, 0), (0, 1080), (1920, 0)] {
+            stats.size = Size { width, height };
+            assert_eq!(
+                capture_mode_treatment_text(&stats, &FrameGeneration::default()),
+                "Capture mode —×— · FG off · Upscaling off · Performance mode off",
+                "{width}x{height}"
+            );
+            assert!(!stats_text(&stats, &FrameGeneration::default(), true).contains("0×"));
+        }
+    }
+
+    #[test]
+    fn gpui_host_capture_context_stats_transition_hides_treatment_summary() {
+        // In transition the FG demand may already be the pending request
+        // while stats still describe the last-valid (or draft) settings:
+        // keep the former block, capture mode on the Input policy line.
+        let fg = gpui_host_capture_context_fg_fixture(FrameGenerationMode::Twice, true, true);
+        let text = stats_text(&gpui_host_capture_context_stats_fixture(), &fg, false);
+        assert_eq!(
+            text,
+            "USB 1234:5678\nController 0 / ports 1 / serial none\n\
+             Input policy: Auto · 1920×1080 · 60 FPS\n\
+             Resolved input: NV12 (auto)\n\
+             Audio disabled (retained): none"
+        );
+        for absent in ["Capture mode", "FG ", "Upscaling", "Performance mode"] {
+            assert!(!text.contains(absent), "{absent:?} in {text:?}");
+        }
+    }
+
+    #[test]
+    fn gpui_host_capture_context_stats_active_set_discriminant() {
+        for phase in ["Active", "Paused", "PausePending"] {
+            assert!(stats_describe_active_set(true, phase), "{phase}");
+        }
+        // A pending FG opening behind an incumbent (Validating), applying
+        // treatments, a restored-with-error set, an Active phase without a
+        // verified applied selection, and pre-first-stream states must
+        // never present stats and FG as one active set.
+        for (applied, phase) in [
+            (true, "Validating"),
+            (true, "ApplyingTreatments"),
+            (true, "ErrorWithActiveRestored"),
+            (false, "Active"),
+            (false, "OpeningCandidate"),
+            (false, "Stopped"),
+            (false, "Idle"),
+        ] {
+            assert!(
+                !stats_describe_active_set(applied, phase),
+                "{applied} {phase}"
+            );
+        }
+    }
 }
 
 // The debug bounds probes rely on GPUI selector recording, which is disabled
@@ -700,7 +1028,7 @@ mod tests {
 #[cfg(all(test, feature = "gpui-tests", debug_assertions))]
 mod layout_tests {
     use super::*;
-    use crate::ui::projection::{Rate, RecoveryRow, Size as StatsSize, StreamStats};
+    use crate::ui::projection::{Rate, RecoveryRow, Selection, Size as StatsSize, StreamStats};
     use gpui::TestAppContext;
 
     use crate::native_host::gpui::companion_view::CompanionView;
@@ -728,6 +1056,7 @@ mod layout_tests {
         let state = host_with(|snapshot| {
             snapshot.product_phase = "Live".into();
             snapshot.stream_stats = Some(StreamStats {
+                live_fps: None,
                 identity_text: "Fixture capture".into(),
                 input_policy: "auto".into(),
                 size: StatsSize {
@@ -769,6 +1098,78 @@ mod layout_tests {
             "statistics column left {:?} is not the margin {:?} (bounds {:?})",
             bounds.left(),
             margin,
+            bounds
+        );
+        assert!(
+            bounds.top() >= px(0.),
+            "statistics column starts above the viewport (bounds {:?})",
+            bounds
+        );
+    }
+
+    #[gpui::test]
+    fn gpui_host_capture_context_statistics_fit_inside_minimum_width(cx: &mut TestAppContext) {
+        // Longest active-set wording (every flag on) at the 480 px minimum
+        // window width: the column must stay inside the viewport margins.
+        let state = host_with(|snapshot| {
+            snapshot.product_phase = "Active".into();
+            snapshot.applied = Some(Selection {
+                source_key: "fixture".into(),
+                source_label: "Fixture capture".into(),
+                source_available: true,
+                size: None,
+                rate: None,
+                format_policy: "auto",
+                manual_format_key: String::new(),
+                requested_format_label: String::new(),
+                resolved_format_label: String::new(),
+                audio_enabled: false,
+                audio_input_key: String::new(),
+                audio_input_label: String::new(),
+                renderer: Default::default(),
+            });
+            snapshot.frame_generation.requested = FrameGenerationMode::Twice;
+            snapshot.frame_generation.status = FrameGenerationStatus::Generating;
+            snapshot.frame_generation.upscaling = true;
+            snapshot.frame_generation.performance = true;
+            snapshot.stream_stats = Some(StreamStats {
+                live_fps: None,
+                identity_text: "Fixture capture".into(),
+                input_policy: "auto".into(),
+                size: StatsSize {
+                    width: 1920,
+                    height: 1080,
+                },
+                rate: Rate {
+                    numerator: 60,
+                    denominator: 1,
+                    text: "60/1".into(),
+                },
+                resolved_input: "NV12".into(),
+                audio_enabled: false,
+                audio_input_label: String::new(),
+            });
+        });
+        let mailbox = Rc::clone(&state.borrow().companion_paint);
+        let (_view, cx) = cx.add_window_view(|window, cx| {
+            CompanionView::new(Rc::clone(&state), mailbox, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(480.), px(540.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let margin = px(brume::WINDOW_MARGIN);
+        let bounds = cx
+            .debug_bounds("capture-context-bottom-left")
+            .expect("statistics column painted at minimum width");
+        assert!(
+            (bounds.left() - margin).abs() < px(1.),
+            "statistics column left {:?} is not the margin {:?} (bounds {:?})",
+            bounds.left(),
+            margin,
+            bounds
+        );
+        assert!(
+            bounds.right() <= px(480.) - margin,
+            "statistics column overflows the 480 px viewport (bounds {:?})",
             bounds
         );
         assert!(

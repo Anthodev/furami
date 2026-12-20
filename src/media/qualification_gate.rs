@@ -693,6 +693,7 @@ mod tests {
             treatments: None,
             treatment_fault: None,
             diagnostics: None,
+            live_fps: None,
             frame_generation,
         }
     }
