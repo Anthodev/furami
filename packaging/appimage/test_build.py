@@ -677,8 +677,31 @@ class UploadIsolationTests(unittest.TestCase):
             self.assertEqual(record['original_sha256'], hashlib.sha256(content).hexdigest())
             self.assertEqual(record['sha256'], hashlib.sha256(stored).hexdigest())
 
+    def test_media_build_log_is_bounded_before_any_app_log_exists(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            out, dest = root / 'out', root / 'evidence'
+            (out / 'app/first').mkdir(parents=True)
+            media_log = out / 'media/build.log'
+            media_log.parent.mkdir(parents=True)
+            content = b'head\n' + b'x' * builder.MAX_LOG_BYTES + b'\nmedia container failed\n'
+            media_log.write_bytes(content)
+            builder.collect_evidence(out, dest, 'fixture')
+            stored = (dest / 'media/build.log').read_bytes()
+            self.assertEqual(stored, content[-builder.MAX_LOG_BYTES:])
+            self.assertFalse((dest / 'app/first/build.log').exists())
+            actual = {path.relative_to(dest).as_posix() for path in dest.rglob('*') if path.is_file()}
+            self.assertEqual(actual, {'media/build.log', 'executed-inputs.json'})
+            record = json.loads((dest / 'executed-inputs.json').read_text())['logs'][0]
+            self.assertEqual(record['path'], 'media/build.log')
+            self.assertEqual(record['original_bytes'], len(content))
+            self.assertEqual(record['stored_bytes'], len(stored))
+            self.assertEqual(record['truncated_bytes'], len(content) - len(stored))
+            self.assertEqual(record['original_sha256'], hashlib.sha256(content).hexdigest())
+            self.assertEqual(record['sha256'], hashlib.sha256(stored).hexdigest())
+
     def test_log_symlinks_and_json_arrays_refuse_before_copying(self):
-        for mutation in ('log-symlink', 'parent-escape', 'internal-parent-symlink', 'array'):
+        for mutation in ('log-symlink', 'media-log-symlink', 'parent-escape', 'internal-parent-symlink', 'array'):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 out, dest = root / 'out', root / 'evidence'
@@ -698,6 +721,9 @@ class UploadIsolationTests(unittest.TestCase):
                 elif mutation == 'log-symlink':
                     (out / 'app/first').mkdir(parents=True)
                     (out / 'app/first/build.log').symlink_to(private / 'build.log')
+                elif mutation == 'media-log-symlink':
+                    (out / 'media').mkdir(parents=True)
+                    (out / 'media/build.log').symlink_to(private / 'build.log')
                 with self.assertRaises(ValueError):
                     builder.collect_evidence(out, dest, 'fixture')
                 self.assertFalse(dest.exists())

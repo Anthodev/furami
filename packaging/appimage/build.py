@@ -96,13 +96,13 @@ def private_cache_outside(cache, upload_roots):
 
 
 def collect_evidence(out, destination, commit):
-    """Copy allowlisted receipts and bounded app logs, never provider/cache trees."""
+    """Copy allowlisted receipts and bounded app/media build logs, never provider/cache trees."""
     out, destination = out.resolve(), destination.absolute()
     if destination.is_symlink() or (destination.exists() and any(destination.iterdir())):
         raise ValueError('evidence upload root must be empty and not a symlink')
     paths = ('provenance.json', 'app/build-inputs.json', 'app/first/evidence/container-command.json',
              'rife/trust.json', 'reproducibility.json', 'release/release-ready.json', 'audit/audit.json')
-    log_paths = ('app/first/build.log',)
+    log_paths = ('app/first/build.log', 'media/build.log')
     logs = []
     selected = []
     for prefix in ('', 'first', 'second'):
