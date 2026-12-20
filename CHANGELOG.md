@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- docs(website): add the normal-mode frame generation measure to the footprint
 - docs(website): publish Furami's measured resource footprint
 - chore(release): bump version to 2.7.4 and update changelog
 
