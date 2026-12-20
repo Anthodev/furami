@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- feat(distribution): add a Linux Homebrew cask and generalize update guidance
 - chore(release): bump version to 2.7.3 and update changelog
 
 ## [2.7.3] - 2026-12-20

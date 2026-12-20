@@ -70,7 +70,25 @@ flowchart LR
 | Display | A reachable X11 display with the SHAPE 1.1 extension. Wayland sessions need XWayland. |
 | Audio (optional) | PipeWire 1.x with its PulseAudio compatibility service. Legacy audio also needs `pw-loopback` and `pw-metadata`. Video-only viewing works without audio. See the [media recipe](packaging/media/README.md#host-audio-helpers-runtime-requirement-audio-enabled-only). |
 
-Download the AppImage from the [Releases page](https://github.com/Anthodev/furami/releases) and check it against the `SHA256SUMS` file published alongside it. Then make the file executable — for example, right-click it in your file manager, open **Properties → Permissions** and enable **Allow executing file as a program** — and launch it by double-clicking.
+### Install with Homebrew
+
+With Homebrew 7.0.12 or newer on Linux x86_64, install Furami as a Cask:
+
+```sh
+brew tap anthodev/furami https://github.com/Anthodev/furami.git
+brew trust --cask anthodev/furami/furami
+brew install --cask anthodev/furami/furami
+```
+
+`brew trust --cask anthodev/furami/furami` trusts only this Cask from the tap, not other packages in it.
+
+The Cask installs the AppImage as `~/Applications/Furami.AppImage` by default and registers its Furami desktop entry in your user menu, so you can launch Furami from the menu. It does not add a `furami` command to your `PATH`. Like launching the AppImage directly, starting it from the menu mounts the AppImage, so host FUSE setup is required for that launch; host `libfuse2` is not required. See the [portability notes](packaging/appimage/PORTABILITY.md). If the AppImage does not mount, use the extraction fallback below.
+
+If Homebrew reports an existing Furami desktop entry and refuses to overwrite it, inspect that entry and remove or move it yourself, then retry the install.
+
+To upgrade, run `brew upgrade --cask anthodev/furami/furami`. To remove Furami and its menu entry, run `brew uninstall --cask anthodev/furami/furami`.
+
+Alternatively, download the AppImage from the [Releases page](https://github.com/Anthodev/furami/releases) and check it against the `SHA256SUMS` file published alongside it. Then make the file executable — for example, right-click it in your file manager, open **Properties → Permissions** and enable **Allow executing file as a program** — and launch it by double-clicking.
 
 Then everything happens in the window:
 
@@ -81,7 +99,14 @@ Then everything happens in the window:
 
 #### If the AppImage does not mount
 
-Rename the downloaded file to `Furami.AppImage`, then extract it without FUSE:
+Extract the AppImage without FUSE from a directory you can write to. If you installed it with Homebrew in the default location, run:
+
+```sh
+~/Applications/Furami.AppImage --appimage-extract
+./squashfs-root/AppRun
+```
+
+If you downloaded it manually, rename it to `Furami.AppImage`, then run from the directory containing it:
 
 ```sh
 ./Furami.AppImage --appimage-extract

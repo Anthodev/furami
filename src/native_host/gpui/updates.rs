@@ -317,7 +317,7 @@ pub(super) fn paint_notice(
 ) -> Stateful<Div> {
     use gpui::{FontWeight, InteractiveElement as _, Role, StatefulInteractiveElement as _, rgb};
 
-    let width = (viewport_width - px(2. * brume::WINDOW_MARGIN)).clamp(px(1.), px(396.));
+    let width = (viewport_width - px(2. * brume::WINDOW_MARGIN)).clamp(px(1.), px(488.));
     let title = format!("Furami v{} is available", offer.version());
     let button = |id, label: &'static str, action: NoticeAction<'_>| {
         controls::button_frame(id, label, None, true, regions, Some(action.activate))
@@ -394,7 +394,7 @@ pub(super) fn paint_notice(
                         .text_size(px(13.))
                         .line_height(px(20.))
                         .text_color(brume::SECONDARY)
-                        .child("Update with Gear Lever or download the AppImage."),
+                        .child("Use your configured updater or download the AppImage."),
                 )
                 .child(actions),
         )
@@ -610,25 +610,22 @@ mod tests {
                 }),
             );
         }
-        cx.simulate_resize(size(px(480.), px(540.)));
+        // The default opening size (960x600); the minimum window is 480x540.
+        cx.simulate_resize(size(px(960.), px(600.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let notice = cx.debug_bounds(NOTICE_ID).expect("notice");
         let release = cx.debug_bounds(RELEASE_ID).expect("release");
         let dismiss = cx.debug_bounds(DISMISS_ID).expect("dismiss");
         assert_eq!(dismiss.right(), notice.right() - px(16.));
         let hint = cx.debug_bounds("updateNoticeHint").expect("update hint");
-        // GPUI's test font can wrap the hint onto a second 20 px line.
-        let extra = hint.size.height - px(20.);
-        assert!(extra == px(0.) || extra == px(20.));
-        assert_eq!(notice.size, size(px(396.), px(116.) + extra));
-        assert_eq!(
-            release.origin,
-            notice.origin + point(px(46.), px(65.) + extra)
-        );
+        // At a normal window width the widened notice keeps the hint on one line.
+        assert_eq!(hint.size.height, px(20.));
+        assert_eq!(notice.size, size(px(488.), px(116.)));
+        assert_eq!(release.origin, notice.origin + point(px(46.), px(65.)));
         assert_eq!(release.size, size(px(160.), px(36.)));
         assert_eq!(dismiss.left(), release.right() + px(10.));
         assert_eq!(dismiss.top(), release.top());
-        assert_eq!(dismiss.size, size(px(164.), px(36.)));
+        assert_eq!(dismiss.size, size(px(256.), px(36.)));
 
         cx.simulate_click(
             point(notice.right() - px(17.), dismiss.center().y),
@@ -699,6 +696,15 @@ mod tests {
         assert_eq!(dismiss.right(), notice.right() - px(16.));
         assert!(dismiss.size.width >= px(72.));
         assert_eq!(dismiss.bottom(), notice.bottom() - px(15.));
+        // In the narrow window the hint wraps inside its text column instead
+        // of overflowing or being clipped: the buttons stay below it.
+        let hint = cx.debug_bounds("updateNoticeHint").expect("notice hint");
+        assert!(
+            hint.size.height > px(20.),
+            "narrow hint wraps to a second line"
+        );
+        assert!(hint.right() <= notice.right() - px(16.));
+        assert!(hint.bottom() < release.top());
 
         let before = state.borrow().overlay_epoch;
         let options_focus = cx.update(|window, cx| window.focused(cx));
@@ -730,7 +736,7 @@ mod tests {
                 .expect("GitHub Releases action");
             let hint = cx
                 .debug_bounds(playback_menu::UPDATE_HINT_ID)
-                .expect("Gear Lever hint");
+                .expect("configured updater hint");
             assert!(
                 hint.top() > release.top() && hint.bottom() < release.bottom(),
                 "the hint is the subtitle inside the release action"

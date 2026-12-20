@@ -64,7 +64,7 @@ pub(super) const CHECK_UPDATES_ID: &str = "menuCheckUpdates";
 pub(super) const UPDATE_STATUS_ID: &str = "menuUpdateStatus";
 pub(super) const UPDATE_RELEASE_ID: &str = "menuUpdateRelease";
 pub(super) const UPDATE_HINT_ID: &str = "menuUpdateHint";
-const UPDATE_HINT: &str = "Or update with Gear Lever";
+const UPDATE_HINT: &str = "Or use your configured updater.";
 pub(super) const LOGS_ID: &str = "menuOpenLogs";
 pub(super) const CLOSE_ID: &str = "menuCloseCapture";
 
