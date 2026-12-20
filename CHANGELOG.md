@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-20
+
+### Performance
+
+- perf(framegen): reduce mpv lookahead during 2x playback ([20d0d881](https://github.com/Anthodev/furami/commit/20d0d881441b319f1f9480c916aa16ff9c8e4e7c)). **2×** playback now reacts more promptly by keeping less video buffered ahead in mpv.
+
+Full changelog: [v2.7.0...v2.7.1](https://github.com/Anthodev/furami/compare/v2.7.0...v2.7.1)
+
 ## [2.7.0] - 2026-12-19
 
 ### Features
