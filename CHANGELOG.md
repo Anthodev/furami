@@ -2,8 +2,22 @@
 
 ## [Unreleased]
 
-- feat(distribution): add a Linux Homebrew cask and generalize update guidance
-- chore(release): bump version to 2.7.3 and update changelog
+- chore(release): bump version to 2.7.4 and update changelog
+
+## [2.7.4] - 2026-12-20
+
+### Features
+
+- feat(distribution): add a Linux Homebrew cask and generalize update guidance ([95c0e5f3](https://github.com/Anthodev/furami/commit/95c0e5f3c2106c08749505ecc8bde0b3d025c509)).
+- feat(website): download the latest versioned AppImage ([d2b9f022](https://github.com/Anthodev/furami/commit/d2b9f02229f933c748d2ca37047154697f56b054)). The landing page's **Get the AppImage** button now downloads the latest release's versioned AppImage directly, falling back to the Releases page if it cannot be resolved.
+
+### Changes
+
+- docs(readme): clarify performance settings for lower-end PCs ([76fe68ca](https://github.com/Anthodev/furami/commit/76fe68caf24276f9a6b62a94f9f011b6a30ec6d9)). The README now recommends lighter capture modes, then Performance mode, then Off when playback stutters on a modest PC.
+- docs(website): add the Furami landing page and automate deployment ([f863f9ff](https://github.com/Anthodev/furami/commit/f863f9ffbbbaac205d60cb31ecb5900ce31182af)).
+- docs: refresh the README screenshot and ignore local prototypes ([56f70f76](https://github.com/Anthodev/furami/commit/56f70f7666cdee8cd5beef7b7576bd8fa14ea3c5)).
+
+Full changelog: [v2.7.3...v2.7.4](https://github.com/Anthodev/furami/compare/v2.7.3...v2.7.4)
 
 ## [2.7.3] - 2026-12-20
 
