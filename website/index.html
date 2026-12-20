@@ -24,6 +24,7 @@
     <symbol id="upscale" viewBox="0 0 24 24"><rect x="3" y="12" width="9" height="9" rx="1.5"/><path d="M10 14 20 4m-7 0h7v7M3 8V5a1 1 0 0 1 1-1h4m8 17h3a1 1 0 0 0 1-1v-4"/></symbol>
     <symbol id="frames" viewBox="0 0 24 24"><rect x="2" y="3" width="15" height="12" rx="2"/><path d="M7 19h13a2 2 0 0 0 2-2V8M7 7l2 2-2 2m4-4 2 2-2 2"/></symbol>
     <symbol id="laptop" viewBox="0 0 24 24"><path d="M4 16V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10m-16 0h16l2 3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM10 17h4"/></symbol>
+    <symbol id="feather" viewBox="0 0 24 24"><path d="M20.24 12.24a6 6 0 0 0-8.49-8.49L5 10.5V19h8.5z"/><path d="M16 8 2 22"/><path d="M17.5 15H9"/></symbol>
   </svg>
 
   <a class="skip" href="#main">Skip to content</a>
@@ -66,7 +67,7 @@
       </figure>
 
       <div class="actions">
-        <a class="button primary" href="https://github.com/Anthodev/furami/releases"><svg aria-hidden="true"><use href="#get"/></svg>Get the AppImage</a>
+        <a class="button primary" href="https://github.com/Anthodev/furami/releases"><svg aria-hidden="true"><use href="#get"/></svg>Get the AppImage<span class="appimage-size"> · 45 MiB</span></a>
         <a class="button secondary" href="#features"><span>See features</span><svg aria-hidden="true"><use href="#down"/></svg></a>
       </div>
     </div>
@@ -83,9 +84,9 @@
           <p>Leave frame generation off for the most responsive preview. Furami starts in this mode by default.</p>
         </li>
         <li>
-          <svg aria-hidden="true"><use href="#adjust"/></svg>
-          <h3>Fine-tune the picture</h3>
-          <p>Choose the resolution, frame rate and input format your card supports: YUYV, NV12 or MJPG.</p>
+          <svg aria-hidden="true"><use href="#feather"/></svg>
+          <h3>Lightweight viewer</h3>
+          <p>Furami never records or encodes. In our test: ≈280 MiB of RAM and about 5% of one CPU core, from a 45 MiB AppImage. <a href="#performance">See our measurements</a></p>
         </li>
         <li>
           <svg aria-hidden="true"><use href="#audio"/></svg>
@@ -148,6 +149,13 @@
             <p>We didn’t measure direct console latency or controller-to-screen latency.</p>
           </div>
         </div>
+        <aside class="footprint">
+          <div>
+            <h3><svg aria-hidden="true"><use href="#feather"/></svg>A light footprint</h3>
+            <p>Furami is a viewer, not a recorder — it never encodes. On our desktop test machine, previewing a 1440p60 capture with frame generation off used <strong>about 5% of one CPU core</strong> and <strong>≈280 MiB of RAM</strong>. With Frame Generation 2x in Performance mode at 720p30, it stayed around <strong>15% of one CPU core</strong> and ≈535 MiB. The AppImage is <strong>45 MiB</strong>.</p>
+            <p>Measured on the release AppImage (Furami 2.7.4) over 25-second windows per mode, across the whole process tree including the optional RIFE helper. GPU figures are whole-system (desktop included), so we don’t publish them as Furami-only numbers.</p>
+          </div>
+        </aside>
         <aside class="laptop">
           <div>
             <h3><svg aria-hidden="true"><use href="#laptop"/></svg>Laptop field test</h3>
@@ -240,7 +248,7 @@
         </details>
         <details>
           <summary>Why use Furami instead of OBS Studio?</summary>
-          <p>If you just want to play on your Linux desktop, Furami puts your console’s picture, audio and <a href="#features">capture controls</a> in one window. Choose OBS Studio if you want to record gameplay or stream to an audience.</p>
+          <p>Furami is built for one job: putting your console on your Linux desktop to play, with picture, audio and <a href="#features">capture controls</a> in one window. Because it never records or encodes, it stays light — in <a href="#performance">our desktop test</a>, about 5% of one CPU core and ≈280 MiB of RAM previewing 1440p60, from a 45 MiB AppImage. It also offers optional experimental 2× frame generation for 30 fps games. Choose OBS Studio if you want to record gameplay or stream to an audience — that’s what it’s for.</p>
         </details>
       </div>
     </section>
@@ -250,7 +258,7 @@
         <h2>Get Furami for Linux</h2>
         <p>Download the x86_64 AppImage from GitHub Releases. Verify it against <code>SHA256SUMS</code>, make it executable, then double-click to launch.</p>
         <a class="button primary" href="https://github.com/Anthodev/furami/releases"><svg aria-hidden="true"><use href="#get"/></svg>Get the AppImage</a>
-        <p class="stack">A modern Linux app built with <strong>Rust</strong> and <strong>GPUI</strong>.</p>
+        <p class="stack"><span id="appimage-size">45 MiB AppImage</span> · A modern Linux app built with <strong>Rust</strong> and <strong>GPUI</strong>.</p>
       </div>
     </section>
   </main>

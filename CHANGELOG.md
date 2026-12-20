@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- docs(website): publish Furami's measured resource footprint
 - chore(release): bump version to 2.7.4 and update changelog
 
 ## [2.7.4] - 2026-12-20

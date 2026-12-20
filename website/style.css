@@ -231,17 +231,17 @@ nav a:hover, .text-link:hover, #preview a:hover .zoom { color: var(--blue); }
 .scale span:first-child, .scale span:last-child { width: 10%; }
 .scale span:first-child { text-align: left; }
 .scale span:last-child { display: flex; justify-content: end; }
-.test-notes, .laptop { margin-top: 42px; padding-top: 34px; border-top: 1px solid var(--line); font-size: 15px; }
-.test-notes p, .laptop div p { margin-top: 12px; }
-.laptop {
+.test-notes, .laptop, .footprint { margin-top: 42px; padding-top: 34px; border-top: 1px solid var(--line); font-size: 15px; }
+.test-notes p, .laptop div p, .footprint div p { margin-top: 12px; }
+.laptop, .footprint {
   align-items: center;
   border: 1px solid var(--line);
   padding: clamp(20px, 2.5vw, 36px);
   background: #a7ceff08;
   border-radius: 16px;
 }
-.laptop h3 { display: flex; align-items: center; gap: 12px; }
-.laptop svg { color: var(--blue); }
+.laptop h3, .footprint h3 { display: flex; align-items: center; gap: 12px; }
+.laptop svg, .footprint svg { color: var(--blue); }
 code { font: .9em ui-monospace, monospace; color: var(--ink); }
 .setup { background: var(--panel); text-align: center; padding-block: var(--space); border-block: 1px solid var(--line); }
 .path { padding: 0; list-style: none; margin-top: 50px; }
