@@ -2383,7 +2383,7 @@ impl MpvBackend {
                 (c"vf", filter.as_c_str()),
                 (c"untimed", c"no"),
                 (c"correct-pts", c"yes"),
-                (c"video-latency-hacks", c"no"),
+                (c"video-latency-hacks", c"yes"),
                 (c"video-sync", c"audio"),
                 // XWayland completes one FIFO present per second for a hidden
                 // window. Blocking on it desynchronises timed playback for good.
@@ -4477,7 +4477,7 @@ mod reply_tests {
                 ("vf", filter.as_str()),
                 ("untimed", "no"),
                 ("correct-pts", "yes"),
-                ("video-latency-hacks", "no"),
+                ("video-latency-hacks", "yes"),
                 ("video-sync", "audio"),
                 // A hidden XWayland window completes one FIFO present per
                 // second; timed playback must not block on it.
