@@ -177,13 +177,6 @@ jobs:
           path: ${{ runner.temp }}/furami-cache/rife-sources
           key: furami-rife-sources-v1-${{ hashFiles('packaging/rife/sources.lock') }}
 
-      - name: Cache verified Ubuntu snapshot archives
-        if: env.VERIFY_REPRODUCIBILITY != 'true'
-        uses: avrea-com/cache@d4db4f4d36c12c3aae0b682b715927e181b44226 # v1
-        with:
-          path: ${{ runner.temp }}/furami-cache/apt-debs
-          key: furami-apt-debs-v1-${{ hashFiles('packaging/media/stack.lock.json', 'packaging/media/build-apt-closure.json') }}
-
       - name: Cache frozen media provider
         if: env.VERIFY_REPRODUCIBILITY != 'true'
         id: cache-media-provider
@@ -245,7 +238,8 @@ jobs:
           if [ "$VERIFY_REPRODUCIBILITY" = "true" ]; then
             builder=build-twice.py
           else
-            args+=(--apt-deb-cache "$cache_root/apt-debs")
+            # Sans cache d'archives APT dédié : snapshot Ubuntu épinglé direct,
+            # sans le miroir dont l'échec dur a bloqué le run 50638075725 avant repli.
             if [ -f "$cache_root/media-provider/manifest.json" ]; then
               args+=(--media-output "$cache_root/media-provider")
               reuse_media=true
