@@ -1,0 +1,407 @@
+---
+const base = import.meta.env.BASE_URL;
+---
+<figure class="desk" id="preview">
+  <input type="checkbox" class="trace" id="trace-link" aria-describedby="route-link"/>
+  <svg viewBox="0 0 900 804" class="art" role="group" aria-labelledby="desk-title" aria-describedby="desk-desc">
+    <title id="desk-title">Furami on a Linux gaming desk</title>
+    <desc id="desk-desc">A console connected to a USB capture card beside a controller. The monitor shows a real Furami capture and the game audio controls.</desc>
+    <defs>
+      <linearGradient id="l-metal" x2=".95" y2=".38">
+        <stop stop-color="#faf6ff"/><stop offset=".2" stop-color="#ccc6f6"/><stop offset=".62" stop-color="#9391d6"/><stop offset="1" stop-color="#7478b5"/>
+      </linearGradient>
+      <linearGradient id="l-pearl" x1=".2" x2=".7" y2="1">
+        <stop stop-color="#e7edff"/><stop offset=".3" stop-color="#c1c6fe"/><stop offset=".75" stop-color="#a79ce4"/><stop offset="1" stop-color="#9182cf"/>
+      </linearGradient>
+      <linearGradient id="l-night" x1=".2" x2=".7" y2="1">
+        <stop stop-color="#54527e"/><stop offset=".46" stop-color="#323456"/><stop offset="1" stop-color="#14152e"/>
+      </linearGradient>
+      <linearGradient id="l-edge" x2="1" y2="0">
+        <stop stop-color="#252546"/><stop offset=".42" stop-color="#15142b"/><stop offset=".92" stop-color="#101023"/><stop offset="1" stop-color="#494570"/>
+      </linearGradient>
+      <linearGradient id="l-glass" x2="1" y2="1">
+        <stop stop-color="#adb5ff" stop-opacity=".16"/><stop offset=".44" stop-color="#adb5ff" stop-opacity="0"/>
+      </linearGradient>
+      <linearGradient id="l-rim" x1="0" y1=".9" x2=".88" y2=".15">
+        <stop stop-color="#473e8c"/><stop offset=".26" stop-color="#dbb7ff"/><stop offset=".65" stop-color="#8287f2"/><stop offset="1" stop-color="#d0deff"/>
+      </linearGradient>
+      <linearGradient id="l-cable" x2="1" y2=".35">
+        <stop stop-color="#f8a6e5"/><stop offset=".3" stop-color="#bf99ff"/><stop offset=".64" stop-color="#8170ff"/><stop offset="1" stop-color="#9bc5ff"/>
+      </linearGradient>
+      <linearGradient id="l-cord" x1="0" y1="0" x2="1" y2=".5">
+        <stop stop-color="#7c4cce"/><stop offset=".3" stop-color="#32296c"/><stop offset=".6" stop-color="#372879"/><stop offset="1" stop-color="#4261be"/>
+      </linearGradient>
+      <radialGradient id="l-stick" cx=".35" cy=".2" r=".8">
+        <stop stop-color="#444671"/><stop offset=".73" stop-color="#232342"/><stop offset="1" stop-color="#121126"/>
+      </radialGradient>
+      <radialGradient id="l-palm" cx=".25" cy=".02" r=".99">
+        <stop stop-color="#f2f6ff"/><stop offset=".42" stop-color="#d4d7ff"/><stop offset=".8" stop-color="#aea7e6"/><stop offset=".95" stop-color="#8982c7"/><stop offset="1" stop-color="#585889"/>
+      </radialGradient>
+      <radialGradient id="l-glow">
+        <stop stop-color="#6f68eb" stop-opacity=".45"/><stop offset="1" stop-color="#716aef" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="l-dusk">
+        <stop stop-color="#cf6cb9" stop-opacity=".25"/><stop offset="1" stop-color="#9158bd" stop-opacity="0"/>
+      </radialGradient>
+      <pattern id="l-vent" width="6" height="5" patternUnits="userSpaceOnUse">
+        <circle cx="2" cy="2" r="1.45" fill="#06061a"/>
+      </pattern>
+      <pattern id="l-mesh" width="5.5" height="5.5" patternUnits="userSpaceOnUse">
+        <circle cx="2" cy="2" r=".72" fill="#69689a"/>
+      </pattern>
+      <pattern id="l-plane" width="68" height="68" patternTransform="matrix(1 .17 -.8 .42 0 0)" patternUnits="userSpaceOnUse">
+        <path d="M0 68V0h68" fill="none" stroke="#a393ed" stroke-opacity=".22" stroke-width="1.35"/>
+      </pattern>
+      <radialGradient id="l-fade"><stop offset=".55" stop-color="white"/><stop offset="1" stop-color="black"/></radialGradient>
+      <mask id="l-ground"><ellipse cx="451" cy="568" rx="615" ry="252" fill="url(#l-fade)"/></mask>
+      <filter id="l-soft" x="-35%" y="-70%" width="170%" height="240%"><feGaussianBlur stdDeviation="13"/></filter>
+      <filter id="l-halo" x="-50%" y="-70%" width="200%" height="240%"><feGaussianBlur stdDeviation="5"/></filter>
+      <path id="l-hdmi" pathLength="100" d="M135 470C58 460 6 470 8 517C10 566 65 577 125 588C155 593.5 165 625.2 205 632"/>
+      <path id="l-usb" pathLength="100" d="M455 674.5C515 684.7 455 760 553 778C695 804 856 763 867 658C877 558 748 590 711 496"/>
+      <g id="l-wires"><use href="#l-hdmi"/><use href="#l-usb"/></g>
+      <g id="l-thumb">
+        <circle cy="3" r="28" fill="#6d6ba2" stroke="#dfd5ff" stroke-width="2"/>
+        <circle r="26" fill="#151429"/><circle r="23" fill="url(#l-night)"/>
+        <circle r="19" fill="#14132b"/><circle cy="-7" r="17" fill="#090a21"/>
+        <circle cy="-11" r="19.5" fill="#161632"/><circle cy="-15" r="19.5" fill="url(#l-stick)" stroke="#676698"/>
+        <circle cy="-15" r="15" fill="none" stroke="#aaa3dd" stroke-dasharray="1 2" stroke-width="1.7" opacity=".55"/>
+        <circle cy="-15" r="11.5" fill="url(#l-night)" stroke="#171630"/>
+      </g>
+      <g id="l-spark">
+        <path d="M0-15Q1-1 11 0Q1 1 0 15Q-1 1-11 0Q-1-1 0-15" fill="#dbceff"/>
+      </g>
+    </defs>
+    <!-- Pools of reflected light on the desk -->
+    <ellipse cx="433" cy="372" rx="638" ry="454" fill="url(#l-glow)"/>
+    <ellipse cx="242" cy="509" rx="380" ry="238" fill="url(#l-dusk)"/>
+    <path d="M-200 300H1100V836H-200z" fill="url(#l-plane)" mask="url(#l-ground)"/>
+    <g fill="none" stroke="#ada1fc" opacity=".22">
+      {[0,1,2,3,4,5].map(i => <path d={`M-8 ${310+i*14}Q110 ${264+i*14} 226 ${163+i*14}T650 ${86+i*6}T1020 ${47-i*8}`}/>)}
+    </g>
+    <use href="#l-spark" transform="translate(78 179) scale(.9)"/>
+    <use href="#l-spark" transform="translate(91 153) scale(.4)"/>
+    <use href="#l-spark" transform="translate(739 68) scale(.72)"/>
+    <use href="#l-spark" transform="translate(873 410) scale(.55)"/>
+    <g fill="#090820" filter="url(#l-soft)" opacity=".86">
+      <ellipse cx="496" cy="569" rx="233" ry="57"/>
+      <ellipse cx="182" cy="533" rx="165" ry="46" transform="rotate(8 182 533)"/>
+      <ellipse cx="338" cy="675" rx="111" ry="31"/>
+      <ellipse cx="658" cy="708" rx="145" ry="49" transform="rotate(9 658 708)"/>
+    </g>
+
+    <!-- Both leads run behind their respective devices. -->
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <use href="#l-wires" transform="translate(-2 10)" stroke="#0a0922" stroke-width="21" filter="url(#l-halo)"/>
+      <use href="#l-wires" stroke="url(#l-cable)" stroke-width="25" opacity=".42" filter="url(#l-soft)"/>
+      <use href="#l-wires" stroke="#0d0e25" stroke-width="18"/>
+      <use href="#l-wires" stroke="url(#l-cord)" stroke-width="15"/>
+      <use href="#l-wires" stroke="url(#l-cable)" stroke-width="9" filter="url(#l-halo)"/>
+      <use href="#l-wires" stroke="url(#l-cable)" stroke-width="6" transform="translate(0 -2)"/>
+      <use href="#l-wires" stroke="#fff4ff" stroke-width="1.7" opacity=".85" transform="translate(0 -3.2)"/>
+      <g class="travel" stroke="#fff" stroke-width="6" transform="translate(0 -2)">
+        <use href="#l-hdmi"/><use href="#l-usb" class="second"/>
+      </g>
+    </g>
+
+    <!-- Machined foot and rear column -->
+    <path d="M319 551 448 493 651 527V542L532 605Q525 609 517 607L327 575Q318 573 318 565Z" fill="#14142a" stroke="#5d548d" stroke-width="1.5"/>
+    <path d="M319 553Q318 548 328 544L437 490Q443 487 452 488L643 520Q661 523 649 531L534 591Q526 595 513 593L329 562Q316 560 319 553Z" fill="url(#l-night)" stroke="url(#l-rim)" stroke-width="2.5"/>
+    <path d="m335 552 110-55 190 30-109 57z" fill="url(#l-edge)" stroke="#72719c"/>
+    <path d="M334 559 514 589Q526 591 532 588l116-60" stroke="#b5acfc" stroke-width="1.5" fill="none"/>
+    <path d="M433 412v133q1 7 11 10l52 9 28-14V418Z" fill="url(#l-edge)" stroke="#7166a3" stroke-width="2"/>
+    <path d="m497 451 27 4v95l-27 14Z" fill="#0d0d24"/>
+    <path d="M441 466v79q0 3 6 4l42 8V467" fill="url(#l-night)"/>
+    <path d="M439 448v94q0 8 6 9l42 8" stroke="#a3a1de" stroke-width="1.5" fill="none"/>
+
+    <!-- Screen and case share the same plane. -->
+    <g transform="matrix(1 .17 0 1 124 23)">
+      <path d="M4 3 20-8Q24-11 34-11H689Q704-11 704 3V373Q704 381 699 385L685 397Z" fill="url(#l-night)" stroke="url(#l-rim)" stroke-width="2.2"/>
+      <path d="m7 1 16-11h661q13 0 16 5l-16 12Z" fill="url(#l-metal)"/>
+      <path d="M690 10 701 2v374l-11 9Z" fill="url(#l-edge)"/>
+      <path d="M698 30v230" stroke="#626798" stroke-width="2" stroke-dasharray="2 3"/>
+      <rect width="688" height="404" rx="11" fill="url(#l-edge)" stroke="url(#l-rim)" stroke-width="2.2"/>
+      <rect x="4" y="4" width="680" height="394" rx="8" fill="#0b0c1a"/>
+      <rect x="11" y="10" width="666" height="377.25" rx="3" fill="#040413" stroke="#474961"/>
+      <image x="14" y="13" width="660" height="371.25" href={base+'assets/screen.webp'}/>
+      <rect x="14" y="13" width="660" height="371.25" fill="url(#l-glass)"/>
+      <path d="M5 390H683v5q0 5-6 5H11q-6 0-6-5Z" fill="url(#l-night)"/>
+      <path d="M330 394h28" stroke="#8388be" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M642 395h16" stroke="#8ad6ff" stroke-width="6" filter="url(#l-halo)"/>
+      <path d="M642 395h16" stroke="#b7e5ff" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <g class="glass-link">
+      <a role="button" tabindex="0" data-screenshot-open aria-label="View the Furami screenshot at full size">
+        <path d="M138 38.38 798 150.58V521.83L138 409.63Z" fill="transparent"/>
+      </a>
+    </g>
+
+    <!-- Console: split pearl shell, drive, vents and front buttons -->
+    <g transform="translate(32 493) scale(.91)">
+      <path d="m8 55 236 39 85-44v15l-84 47L8 72Z" fill="#100e25"/>
+      <path d="M0 9 238 41 344-6V49Q344 54 336 58L247 104Q240 108 231 107L10 70Q0 68 0 60Z" fill="url(#l-metal)" stroke="#6b628f" stroke-width="2"/>
+      <path d="m242 45 102-52v55q0 7-7 10l-87 45q-9 5-15 4Z" fill="#635994"/>
+      <path d="M4 13 236 47 341-6v45q0 4-6 7l-91 46q-5 3-13 2L8 57q-4-1-4-6Z" fill="url(#l-edge)"/>
+      <path d="M5 16v34q0 5 6 6l222 37q8 1 12-1l91-46" fill="none" stroke="#746ba4" stroke-width="2"/>
+      <g transform="matrix(1 .17 0 1 1 18)">
+        <rect x="13" y="9" width="126" height="7" rx="3.5" fill="#08081b" stroke="#494668"/>
+        <path d="M17 16h119" stroke="#72739a" stroke-width="1.4"/>
+        <path d="M17 21h118" stroke="#101026" stroke-width="1"/>
+        <path d="M155 15h13" stroke="#77789b" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="206" cy="15" r="10" fill="#141429" stroke="#534f7e"/>
+        <circle cx="206" cy="15" r="7" fill="#a892ff" filter="url(#l-halo)"/>
+        <path d="M202 12a5.4 5.4 0 1 0 8 0M206 9v6" stroke="#cbdeff" stroke-width="2" stroke-linecap="round" fill="none"/>
+        <rect x="22" y="47" width="42" height="2.4" fill="#696293" rx="1.2"/>
+      </g>
+      <g transform="matrix(1 -.52 0 1 247 53)">
+        <path d="M0 0h90v36H0Z" fill="url(#l-vent)"/>
+        {Array.from({length:15}, (_, i) => <path d={`M${i*6} -2v38`} stroke="#464069" stroke-width="2"/>)}
+      </g>
+      <path d="M0 0 244 35 344-14V-3q0 4-9 9l-88 46q-6 3-17 1L11 16Q0 14 0 8Z" fill="url(#l-metal)"/>
+      <path d="m242 41 102-54v10q0 5-9 9l-88 46q-5 3-11 2Z" fill="#7e74b4"/>
+      <path d="M4-4 101-53q6-3 15-2l217 36q20 3 5 11l-91 47q-6 3-17 1L10 4Q-4 2 4-4Z" fill="url(#l-pearl)" stroke="#e9e9ff" stroke-width="2"/>
+      <g transform="matrix(1 .17 -.8 .41 109 -51)">
+        <rect x="149" y="7" width="60" height="99" rx="8" fill="url(#l-mesh)"/>
+        <circle cx="81" cy="59" r="31" fill="none" stroke="#eceeff" stroke-width="2" opacity=".82"/>
+        <path d="M57 60h15l8-13 7 23 7-10h11" stroke="#9490c8" stroke-width="4" fill="none" stroke-linejoin="round"/>
+      </g>
+    </g>
+
+    <!-- The far side of the card hides the HDMI socket and the tip of the plug. -->
+    <g transform="matrix(1 .17 0 1 265 642.2)" stroke-linejoin="round">
+      <rect x="-70" y="-10" width="27" height="20" rx="4" fill="#40395f" stroke="#18162e" stroke-width="2"/>
+      <path d="M-66-9Q-62-1-66 9M-61-9Q-57-1-61 9M-56-9Q-52-1-56 9" fill="none" stroke="#19162f" stroke-width="2.5"/>
+      <path d="M-56 1V12Q-56 15-52 15H0V1Z" fill="url(#l-edge)" stroke="#6e659e" stroke-width="1.5"/>
+      <path d="M-56 1-36-14Q-34-15-31-15H20V1Z" fill="url(#l-night)" stroke="#8987bf" stroke-width="1.5"/>
+      <path d="M-35-11H-7M-42-6H-23" stroke="#a9a9dc" stroke-width="2" stroke-linecap="round"/>
+    </g>
+
+    <!-- USB capture card -->
+    <g>
+      <path d="M247 643 316 612 433 633V659L374 694Q369 697 359 695L249 676Q241 675 241 669V651Z" fill="url(#l-edge)" stroke="#6e699b" stroke-width="2"/>
+      <path d="M244 645 302 615Q308 612 318 613L426 631Q443 634 429 643L374 673Q368 676 358 674L247 655Q235 653 244 645Z" fill="url(#l-night)" stroke="url(#l-rim)" stroke-width="2"/>
+      <path d="m252 650 57-30 111 18-56 31Z" fill="url(#l-stick)"/>
+      <g transform="matrix(1 .17 -.85 .44 315 621)">
+        <path d="M32 17V9h12m14 0h12v8M32 28v8h12m14 0h12v-8M48 16l12 6-12 6Z" stroke="#b2b9ff" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+        {[0,1,2,3].map(i => <path d={`M${82 + i*5} 8v29`} stroke="#0e1028" stroke-width="2.6"/>)}
+      </g>
+      <path d="m258 664 35 6" stroke="#62baff" stroke-width="5" filter="url(#l-halo)"/>
+      <path d="m258 664 35 6" stroke="#acddff" stroke-width="2.6" stroke-linecap="round"/>
+      <!-- The USB socket follows the right wall; the plug follows the long edge. -->
+      <g transform="matrix(1 .17 0 1 405 666)" stroke-linejoin="round">
+        <g transform="matrix(1 -.72 0 1 0 0)">
+          <rect x="-14" y="-7.5" width="28" height="15" rx="4" fill="#514e78" stroke="#a3a5db" stroke-width="1.5"/>
+          <rect x="-12" y="-6" width="24" height="12" rx="3" fill="#09091d"/>
+        </g>
+        <path d="M-8 2 8-10H16V-2L0 10H-8Z" fill="#9696c3" stroke="#1b1937"/>
+        <path d="M-8 2H0V10H-8Z" fill="#52537e"/>
+        <path d="M-3 1V11Q-3 14 0 14H30L50 0V-14H17Z" fill="url(#l-edge)" stroke="#7578aa" stroke-width="1.5"/>
+        <path d="M-3 1 17-14H50L30 1Z" fill="url(#l-night)" stroke="#9194cb" stroke-width="1.5"/>
+        <path d="M30 1 50-14V0L30 14Z" fill="#121127" stroke="#716da0" stroke-width="1.5"/>
+        <path d="M17-10H38M11-5H25" stroke="#afb1e2" stroke-width="2" stroke-linecap="round"/>
+        <path d="M42-10H52C61-10 57 10 49 10H38C29 10 33-10 42-10Z" fill="#47436f" stroke="#17142f" stroke-width="2"/>
+        <path d="M43-9Q37-2 40 9M48-9Q42-2 45 9M53-9Q47-2 50 9" fill="none" stroke="#19162f" stroke-width="2.5"/>
+      </g>
+    </g>
+    <!-- Controller: shoulder pieces, lower case and separate grip skins -->
+    <g transform="matrix(.96 .16 -.25 .8 560 535)">
+      <g fill="#191932" stroke="#8281b0" stroke-width="2.5">
+        <path d="M17 51V30Q17 5 41 2L77 1Q89 1 97 25Z"/>
+        <path d="M186 28Q190 3 202 2L239 2Q263 3 266 33V52Z"/>
+      </g>
+      <path d="M3 86C5 45 18 23 50 21L225 19Q268 21 275 61C293 126 296 179 274 198Q249 216 218 175L185 134H97L64 176Q34 216 8 197C-14 180-4 129 3 86Z" fill="url(#l-night)" stroke="#14142b" stroke-width="4"/>
+      <path d="M-1 116Q-8 177 10 187Q34 210 68 159L93 127H190L225 170Q257 209 278 182L275 197Q251 216 218 175L185 134H97L64 176Q34 216 8 197Q-9 186-6 145Z" fill="url(#l-edge)"/>
+      <path d="M5 68C11 24 31 11 63 17Q139 31 218 17C252 11 271 29 278 67L287 133Q292 182 269 188Q245 193 223 160L194 123Q143 131 88 123L56 163C37 190 17 197 1 179Q-9 163-4 123Z" fill="url(#l-palm)" stroke="url(#l-rim)" stroke-width="2.8"/>
+      <path d="M1 103Q1 7 61 19Q145 33 220 19Q266 13 273 68" fill="none" stroke="#fffaff" stroke-width="3.5"/>
+      <path d="M1 107Q16 151 45 133L88 108 77 133 51 169Q3 218-2 149Z" fill="url(#l-mesh)" opacity=".8"/>
+      <path d="M281 99Q273 138 242 135L208 116 211 133 237 169Q274 208 285 148Z" fill="url(#l-mesh)"/>
+      <path d="M67 20 97 101Q106 119 141 117Q178 118 186 102L216 20Q139 32 67 20Z" fill="url(#l-metal)" stroke="#8686bc" stroke-width="1.5"/>
+      <path d="M94 32Q142 37 189 32L182 63Q180 70 174 70H107Q101 69 100 64Z" fill="url(#l-stick)" stroke="#636093" stroke-width="1.8"/>
+      <path d="M109 65H172" stroke="#9382ff" stroke-width="5" filter="url(#l-halo)"/>
+      <path d="M109 65H172" stroke="#c1b5ff" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="141" cy="90" r="13" fill="#262446" stroke="#d9d4ff" stroke-width="2"/>
+      <path d="m141 83 7 7-7 7-7-7Z" stroke="#afa9ff" stroke-width="2.5" fill="none"/>
+      <use href="#l-thumb" x="48" y="65"/>
+      <use href="#l-thumb" x="187" y="111"/>
+      <g transform="translate(95 111)">
+        <circle r="26" fill="#9390c9" stroke="#c5ccfa" stroke-width="2"/>
+        <path d="M-8-20H8v13h14V9H8v14H-8V9h-14V-7h14Z" fill="#0c0c20" stroke="#484672" stroke-width="2"/>
+        <path d="M-8-25H8v14h14V5H8v14H-8V5h-14v-16h14Z" fill="url(#l-night)" stroke="#5d618c" stroke-width="1.8"/>
+        <path d="M-4-17 0-21 4-17ZM-4 11 0 15 4 11ZM-13-7-17-3-13 1ZM13-7 17-3 13 1Z" fill="#8a84bf"/>
+      </g>
+      {[[232,37,'Y','#f7be84'],[254,60,'B','#ffa4c4'],[210,60,'X','#75baff'],[232,83,'A','#9ff0e5']].map(([x,y,letter,color]) =>
+        <g transform={`translate(${x} ${y})`}>
+          <circle cy="3" r="13.8" fill="#666591" stroke="#d8d4ff" stroke-width="1.5"/>
+          <circle r="13" fill="#101025"/><circle cy="-4" r="12" fill="url(#l-stick)" stroke="#585882" stroke-width="1.5"/>
+          <text x="0" y="1" text-anchor="middle" fill={color} font-size="14" font-weight="800">{letter}</text>
+        </g>
+      )}
+    </g>
+
+    <g class="tags" text-anchor="middle">
+      <g transform="translate(105 625)">
+        <path d="M-50-21H50Q55-21 55-16V16Q55 21 50 21H-50Q-55 21-55 16V-16Q-55-21-50-21Z"/>
+        <text y="8">HDMI</text>
+      </g>
+      <g transform="translate(326 730)">
+        <rect x="-84" y="-21" width="168" height="42" rx="6"/><text y="8">UVC CARD</text>
+      </g>
+      <g transform="translate(828 665)">
+        <rect x="-46" y="-21" width="92" height="42" rx="6"/><text y="8">USB</text>
+      </g>
+    </g>
+  </svg>
+  <figcaption>
+    <label for="trace-link">
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h4l3-9 5 18 3-9h5"/></svg>
+      Trace signal
+    </label>
+    <span class="sr" id="route-link">Follow HDMI from the console to the UVC capture card, then USB to the Linux PC.</span>
+    <button type="button" class="screenshot-button" data-screenshot-open>
+      <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></svg>
+      Full screenshot
+    </button>
+  </figcaption>
+</figure>
+
+<dialog class="desk-viewer" aria-label="Furami screenshot">
+  <form method="dialog" class="viewer-actions">
+    <button type="button" class="viewer-zoom" aria-pressed="false">Actual size</button>
+    <button autofocus>Close</button>
+  </form>
+  <div class="viewer-scroll" tabindex="0" role="region" aria-label="Furami screenshot">
+    <img src={base+'assets/furami.webp'} width="2560" height="1440" loading="lazy" decoding="async" draggable="false"
+         alt="Furami showing the Nintendo Switch home screen, capture toolbar and playback menu."/>
+  </div>
+</dialog>
+
+<script>
+  const viewer = document.querySelector<HTMLDialogElement>('.desk-viewer')!;
+  const zoom = viewer.querySelector<HTMLButtonElement>('.viewer-zoom')!;
+  const scroller = viewer.querySelector<HTMLElement>('.viewer-scroll')!;
+  let opener: HTMLElement | null = null;
+  function openViewer(source: HTMLElement) {
+    if (!viewer.showModal) return;
+    opener = source;
+    zoom.setAttribute('aria-pressed', 'false');
+    scroller.classList.remove('actual');
+    scroller.scrollTo({ top: 0, left: 0 });
+    viewer.showModal();
+  }
+  document.querySelectorAll<HTMLElement>('[data-screenshot-open]').forEach(el => {
+    el.addEventListener('click', () => openViewer(el));
+    el.addEventListener('keydown', event => {
+      if (el instanceof HTMLButtonElement) return;
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      openViewer(el);
+    });
+  });
+  zoom.addEventListener('click', () => {
+    const actual = zoom.getAttribute('aria-pressed') !== 'true';
+    zoom.setAttribute('aria-pressed', String(actual));
+    scroller.classList.toggle('actual', actual);
+    if (actual) requestAnimationFrame(() => scroller.scrollTo({ left: (scroller.scrollWidth - scroller.clientWidth) / 2, top: (scroller.scrollHeight - scroller.clientHeight) / 2 }));
+  });
+  let drag: { id: number; x: number; y: number; left: number; top: number } | null = null;
+  scroller.addEventListener('pointerdown', event => {
+    if (!scroller.classList.contains('actual') || (event.pointerType === 'mouse' && event.button !== 0) || (event.pointerType !== 'mouse' && event.pointerType !== 'pen')) return;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: scroller.scrollLeft, top: scroller.scrollTop };
+    scroller.setPointerCapture(event.pointerId);
+    scroller.classList.add('dragging');
+  });
+  scroller.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    scroller.scrollLeft = drag.left - (event.clientX - drag.x);
+    scroller.scrollTop = drag.top - (event.clientY - drag.y);
+  });
+  const endDrag = (event: PointerEvent) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    drag = null;
+    scroller.classList.remove('dragging');
+  };
+  scroller.addEventListener('pointerup', endDrag);
+  scroller.addEventListener('pointercancel', endDrag);
+  viewer.addEventListener('close', () => opener?.focus({ preventScroll: true }));
+</script>
+
+<style>
+  .desk {
+    width: 100%; min-width: 0; position: relative; margin: 0;
+    color: var(--mist, #eff0ff);
+    font: 500 1rem/1.65 Manrope, sans-serif;
+    color-scheme: dark;
+  }
+  .sr, .trace {
+    position: absolute; width: 1px; height: 1px; padding: 0; border: 0;
+    clip-path: inset(50%); overflow: hidden; white-space: nowrap;
+  }
+  a { color: inherit; text-decoration: none; }
+  a, label { -webkit-tap-highlight-color: transparent; }
+  a:focus-visible, .trace:focus-visible ~ figcaption label {
+    outline: 3px solid var(--pink, #f9b4d7); outline-offset: 4px; border-radius: .25rem;
+  }
+  ::selection { background: #d7ceff; color: var(--ink, #111224); }
+  .icon { width: 1.25em; height: 1.25em; flex: none; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.85; }
+
+  .art { display: block; width: 100%; height: auto; overflow: visible; }
+  .glass-link [data-screenshot-open] { cursor: zoom-in; }
+  .glass-link [data-screenshot-open]:focus-visible { outline: none; }
+  .glass-link [data-screenshot-open]:focus-visible path { stroke: var(--pink, #f9b4d7); stroke-width: 6px; }
+  figcaption { display: flex; align-items: center; justify-content: center; gap: clamp(1.25rem, 2.3vw, 2.5rem); margin-top: .8rem; }
+  figcaption :is(label,a,button) {
+    display: inline-flex; align-items: center; justify-content: center; gap: .55em; width: fit-content;
+    min-height: 44px; white-space: nowrap;
+    font: 500 .85rem/1.2 var(--mono, "IBM Plex Mono", monospace); letter-spacing: -.03em; color: #c7c9f3;
+  }
+  figcaption label { cursor: pointer; }
+  figcaption .icon { color: var(--periwinkle, #a9afff); }
+  figcaption label::after {
+    content: ""; width: 2.1em; height: 1.16em; background: radial-gradient(circle at 27% 50%, #ced0ff 23%, transparent 26%) #353354;
+    border: 1px solid #77729f; border-radius: 2em;
+  }
+  .trace:checked ~ figcaption label::after { background: radial-gradient(circle at 73% 50%, #1c1a34 23%, transparent 26%) #b4a9ff; border-color: #cbc9ff; }
+  .travel, .tags { opacity: 0; }
+  .tags { fill: #151328; stroke: #d2c2ff; stroke-width: 1.7; }
+  .tags text { fill: #f6f1ff; stroke: none; font: 500 23px/1 var(--mono, "IBM Plex Mono", monospace); letter-spacing: .05em; }
+  .trace:checked ~ .art .tags, .trace:checked ~ .art .travel { opacity: 1; }
+  .trace:checked ~ figcaption label, .trace:checked ~ figcaption label .icon { color: #fbd4ff; }
+
+  @media (max-width: 620px) {
+    figcaption { margin-top: .6rem; gap: 1.2rem; }
+    figcaption :is(label,a,button) { font-size: .78rem; }
+  }
+  @media (max-width: 380px) {
+    figcaption { gap: 1rem; }
+    figcaption :is(label,a,button) { font-size: .72rem; }
+    figcaption label .icon { display: none; }
+  }
+  @media (hover: hover) {
+    figcaption :is(a,label,button):hover { color: white; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .art { animation: settle .66s cubic-bezier(.15,.55,.3,1) both; }
+    .travel use { stroke-dasharray: 14 114; stroke-dashoffset: 14; }
+    .trace:checked ~ .art .travel use { animation: signal 3.4s linear infinite; }
+    .trace:checked ~ .art .travel .second { animation-delay: 1.15s; }
+    .tags, .travel, a, .icon, label { transition: color .18s, background-color .18s, opacity .28s, transform .2s, box-shadow .22s; }
+  }
+  @keyframes settle { from { transform: translateY(14px); } to { transform: translateY(0); } }
+  @keyframes signal { 0% { stroke-dashoffset: 14; } 45%, 100% { stroke-dashoffset: -100; } }
+  .screenshot-button { appearance: none; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+  .desk-viewer { width: min(98vw, 1920px); max-width: 98vw; height: 96dvh; max-height: 96dvh; margin: auto; padding: 0; border: 1px solid #3b3d5e; border-radius: 16px; background: #12132a; color: var(--mist, #eff0ff); overflow: hidden; }
+  .desk-viewer::backdrop { background: rgba(4, 5, 16, .78); backdrop-filter: blur(3px); }
+  .desk-viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .viewer-actions { display: flex; justify-content: flex-end; gap: .6rem; padding: .7rem .8rem; border-bottom: 1px solid #2c2e49; background: #181930; }
+  .viewer-actions button { min-height: 44px; padding: 0 1rem; border: 1px solid #41435f; border-radius: 999px; background: #26273f; color: inherit; font: 600 .85rem var(--mono, "IBM Plex Mono", monospace); cursor: pointer; }
+  .viewer-actions button[aria-pressed="true"] { background: #a9afff; color: #111224; border-color: #a9afff; }
+  .viewer-actions button:focus-visible { outline: 3px solid var(--pink, #f9b4d7); outline-offset: 3px; }
+  .viewer-scroll { overflow: auto; overscroll-behavior: contain; background: #08081b; }
+  .viewer-scroll:focus-visible { outline: 3px solid var(--pink, #f9b4d7); outline-offset: -3px; }
+  .viewer-scroll img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .viewer-scroll.actual img { width: auto; height: auto; max-width: none; }
+  .viewer-scroll.actual { cursor: grab; }
+  .viewer-scroll.actual.dragging { cursor: grabbing; }
+  @media (forced-colors: active) {
+    .trace:checked ~ figcaption label { text-decoration: underline; }
+  }
+</style>

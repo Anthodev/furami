@@ -1,0 +1,561 @@
+---
+import Desk from './Desk.astro';
+import Flight from './Flight.astro';
+
+const base = import.meta.env.BASE_URL;
+const github = 'https://github.com/Anthodev/furami';
+
+const features = [
+  ['Low-latency gameplay', 'Frame generation is off by default to keep controls feeling responsive when you time a jump or a parry.'],
+  ['Light footprint', 'Furami never records or encodes your game. With frame generation off, our 1440p60 preview used about 5% of one CPU core.'],
+  ['Game audio', 'Route the game to your headphones or speakers. Adjust the volume or mute it without changing your desktop mix.'],
+  ['Per-card settings', 'Switch sources and Furami restores the capture and renderer settings you saved for that card.'],
+  ['Frame Generation 2×', 'Experimental RIFE interpolation can show a 30 fps game at up to 60 fps. Motion looks smoother, but the picture arrives later.'],
+  ['Optional upscaling', 'On supported GPUs, rebuild generated frames using the full-size originals.'],
+];
+
+const latency = [
+  { mode: 'Off · default', median: 16.83, p95: 16.93 },
+  { mode: 'FG 2× Normal', median: 48.58, p95: 49.67 },
+  { mode: 'FG 2× Performance', median: 48.59, p95: 48.74 },
+];
+
+const requirements = [
+  ['Capture', 'An HDMI source and a USB capture card with UVC (V4L2) support.'],
+  ['Desktop', 'Linux x86_64 and X11 with SHAPE 1.1. On Wayland, you’ll need XWayland.'],
+  ['Graphics', 'A Vulkan loader and a working GPU driver. Software rendering isn’t supported.'],
+  ['Audio', 'Optional. PipeWire 1.x with PulseAudio compatibility. Legacy audio also needs pw-loopback and pw-metadata.'],
+];
+---
+
+<div class="link-page" id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <svg width="0" height="0" aria-hidden="true" class="icons">
+    <defs>
+      <path id="fusion-download" d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+      <path id="fusion-arrow" d="M5 19 19 5M6 5h13v13"/>
+      <path id="fusion-jump" d="M4 10l8 8 8-8M12 3v15"/>
+    </defs>
+  </svg>
+
+  <header class="wrap">
+    <a class="brand" href="#top"><img src={base + 'assets/furami.svg'} width="44" height="44" alt=""/>Furami</a>
+    <nav aria-label="On this page">
+      <a href="#features">Features</a>
+      <a href="#performance">Performance</a>
+      <a href="#setup">Setup</a>
+      <a href="#compatibility">Compatibility</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="repo" href={github}>GitHub <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#fusion-arrow"/></svg></a>
+    <a class="quick" href="#download">Download <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#fusion-jump"/></svg></a>
+  </header>
+
+  <main id="main">
+    <section class="poster wrap" aria-labelledby="headline">
+      <div class="intro">
+        <h1 id="headline">Play your<br/> console<br/> <em>on Linux<span>.</span></em></h1>
+        <p><strong>Low latency by default.</strong> Connect your console with a USB capture card and start playing. For smoother motion, enable Frame Generation 2× to see <strong>30 fps games at up to 60 fps.</strong></p>
+        <div class="actions">
+          <a class="download" href="https://github.com/Anthodev/furami/releases" data-download>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#fusion-download"/></svg>
+            Get the AppImage <span data-size>45 MiB</span>
+          </a>
+          <a class="more" href="#motion" aria-label="Try FG 2×">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke="none"/></svg>
+            Try FG 2×
+          </a>
+        </div>
+        <small>Free &amp; open source · Linux x86_64</small>
+      </div>
+      <Desk />
+    </section>
+
+    <section id="features" class="band" aria-labelledby="features-title">
+      <div class="wrap chapter split" id="controls">
+        <div>
+          <p class="kicker">Features</p>
+          <h2 id="features-title">At the<br/> controls<span>.</span></h2>
+          <Flight />
+        </div>
+        <dl class="directory">
+          {features.map(([name, body], i) => (
+            <div>
+              <dt><span aria-hidden="true">{String(i + 1).padStart(2, '0')}</span>{name}</dt>
+              <dd>{body}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
+
+    <section id="performance" class="wrap chapter" aria-labelledby="performance-title">
+      <div class="split lead">
+        <div>
+          <p class="kicker">Performance</p>
+          <h2 id="performance-title">Every frame<br/> counts<span>.</span></h2>
+        </div>
+        <p>On our desktop, turning on Frame Generation 2× in Normal mode added <strong>31.75 ms</strong> to median video latency. That’s about one frame at 30 fps. For games that demand split-second timing, leave it off.</p>
+      </div>
+
+      <div class="bench">
+        <div>
+          <h3>Video latency</h3>
+          <p class="deck">Median by Frame Generation (FG) mode · Lower is better</p>
+          <dl class="chart">
+            {latency.map(({ mode, median, p95 }) => (
+              <div>
+                <dt>{mode}</dt>
+                <dd>
+                  <strong>{median} ms</strong>
+                  <div class="track" aria-hidden="true"><span style={`width: ${median / 50 * 100}%`}></span></div>
+                  p95: {p95} ms
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p>We timed original frames from V4L2 capture to just before mpv submitted them for display. This isn’t controller-to-screen delay or direct console latency. Upscaling was off.</p>
+          <details>
+            <summary>Test bench &amp; method</summary>
+            <p>A 30 fps game through a Genki ShadowCast 3 at 1440p60 NV12. Ryzen 7 7800X3D, Radeon RX 7900 XTX, Fedora Linux 45, Hyprland with XWayland. We used an instrumented build of Furami 2.7.2 with RIFE 4.6, not the release AppImage.</p>
+            <p>For each mode, we averaged the medians and the 95th percentiles (p95) separately across two 60-second windows after startup.</p>
+            <p><a href={github + '#video-latency-by-mode'}>All five configurations ↗</a></p>
+          </details>
+        </div>
+        <div>
+          <h3>System footprint</h3>
+          <p class="deck" id="footprint-units">CPU as a share of one core · RAM in MiB (PSS)</p>
+          <table aria-label="System footprint by Frame Generation (FG) mode" aria-describedby="footprint-units">
+            <thead>
+              <tr><th scope="col">Mode</th><th scope="col">Capture</th><th scope="col">CPU</th><th scope="col">RAM</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Off</th><td>1440p60</td><td>≈5%</td><td>≈280</td></tr>
+              <tr><th scope="row">FG 2× Normal</th><td>1440p60</td><td>≈27%</td><td>≈596</td></tr>
+              <tr><th scope="row">FG 2× Performance</th><td>720p30</td><td>≈15%</td><td>≈535</td></tr>
+            </tbody>
+          </table>
+          <p>We sampled the release AppImage (2.7.4) for 25 seconds per mode across the entire process tree, including the RIFE helper when active. Performance mode used a lower capture setting here.</p>
+          <details>
+            <summary>Playing on a laptop?</summary>
+            <p>Performance mode reduces GPU load, though generated frames may look softer. On our Framework 13 Pro with an Intel Core Ultra X7 358H, Frame Generation 2× in Performance mode was stable only at 720p30 with the laptop’s power profile also set to Performance.</p>
+            <p>For a lighter capture, try 1280×720 at 30 fps under Resolution and Framerate.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section id="setup" class="band" aria-labelledby="setup-title">
+      <div class="wrap chapter">
+        <p class="kicker">Setup</p>
+        <h2 id="setup-title">Plug in<span>.</span> Play<span>.</span></h2>
+        <ol class="steps">
+          <li>
+            <svg viewBox="0 0 160 110" aria-hidden="true">
+              <path d="M9 35 65 11l86 15v52L95 102 9 87Z" fill="#534d85"/>
+              <path d="M9 35 95 50v52L9 87Z" fill="#9291d1"/>
+              <path d="M9 35 65 11l86 15-56 24Z" fill="#c6caff"/>
+              <path d="M9 44 95 59l56-24v34L95 93 9 78Z" fill="#14142b"/>
+              <path d="M95 59v34l56-24V35Z" fill="#272643"/>
+              <path d="m18 54 46 8" stroke="#9699c8" stroke-width="3" stroke-linecap="round"/>
+              <path d="m106 63 36-15m-36 21 36-15m-36 21 36-15" stroke="#111224" stroke-width="3"/>
+              <circle cx="82" cy="79" r="3" fill="#8ad6ff"/>
+              <path d="m71 26 7 6 11-4" stroke="#9395d5" stroke-width="3" fill="none"/>
+            </svg>
+            <span class="cable" aria-hidden="true">HDMI</span>
+            <div>
+              <h3>Console</h3>
+              <p>Run a cable from your console’s HDMI output to the HDMI input on your capture card.</p>
+            </div>
+          </li>
+          <li>
+            <svg viewBox="0 0 160 110" aria-hidden="true">
+              <path d="m18 48 51-23 74 13v26L92 87 18 74Z" fill="#14142b" stroke="#7477ab" stroke-width="2"/>
+              <path d="m18 48 51-23 74 13-51 23Z" fill="#585787" stroke="#bec2ff" stroke-width="2"/>
+              <path d="m30 59 20 3-3 7-14-2Z" fill="#09091b" stroke="#979ac3" stroke-width="1.5"/>
+              <path d="m69 69 14 2" stroke="#8ad6ff" stroke-width="4" stroke-linecap="round"/>
+              <path d="m72 36-10 5 11 2m15 3 11 2 10-5" fill="none" stroke="#c6caff" stroke-width="3"/>
+              <path d="m91 37-14 11" stroke="#f9b4d7" stroke-width="3"/>
+            </svg>
+            <span class="cable" aria-hidden="true">USB</span>
+            <div>
+              <h3>Capture card</h3>
+              <p>Plug the card into your PC over USB. Linux needs to recognize it as a UVC video device.</p>
+            </div>
+          </li>
+          <li>
+            <svg viewBox="0 0 160 110" aria-hidden="true">
+              <path d="m50 97 27-12 42 7-27 12Z" fill="#8988c6"/>
+              <path d="M77 72v20l14 3V75Z" fill="#43416b"/>
+              <path d="m23 6 114 19v65L23 71Z" fill="#111224" stroke="#b6bcff" stroke-width="3" stroke-linejoin="round"/>
+              <path d="m30 14 100 17v50L30 64Z" fill="#55569c"/>
+              <ellipse cx="104" cy="46" rx="9" ry="10" fill="#f9b4d7"/>
+              <path d="m30 64 34-27 22 24 16-6 28 26Z" fill="#acafff"/>
+              <path d="m30 64 34-27-6 18 17 17Z" fill="#7e7bd3"/>
+              <path d="m122 84 7 1" stroke="#8ad6ff" stroke-width="2"/>
+            </svg>
+            <div>
+              <h3>Linux PC</h3>
+              <p>Open Furami and choose the card under <strong>Source</strong>. Pick an audio output for the game.</p>
+            </div>
+          </li>
+        </ol>
+        <div class="split requirements" id="compatibility">
+          <div>
+            <h3>Check your setup</h3>
+            <p>We tested the AppImage on Fedora with KDE Plasma and a ShadowCast 3. Other distributions and desktops haven’t been qualified. Latency varies by setup.</p>
+            <a class="more" href={github + '#get-started'}>Setup guide <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#fusion-arrow"/></svg></a>
+          </div>
+          <dl>
+            {requirements.map(([name, body]) => (
+              <div><dt>{name}</dt><dd>{body}</dd></div>
+            ))}
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="wrap split chapter" aria-labelledby="faq-title">
+      <div>
+        <p class="kicker">FAQ</p>
+        <h2 id="faq-title">One more<br/> thing<span>…</span></h2>
+      </div>
+      <div>
+        <details>
+          <summary>Which consoles are supported?</summary>
+          <p>Furami sees video from your capture card, not the console itself. What matters is whether your card can capture the console’s HDMI signal and works with Linux. <a href="#compatibility">Check the requirements.</a></p>
+        </details>
+        <details>
+          <summary>Do I need a capture card?</summary>
+          <p>Yes. You’ll need a USB capture card with UVC (V4L2) support. Connect your console to the card over HDMI, and the card to your PC over USB.</p>
+        </details>
+        <details>
+          <summary>Can I really play 30 fps games at 60 fps?</summary>
+          <p>Yes, in Furami. With a compatible capture card, experimental Frame Generation 2× can smooth out motion at up to 60 fps while the game itself still runs at 30 fps on your console. To try it, start a capture, go to <strong>Options → Settings → Frame generation</strong>, select <a href={github + '#install-rife-46'}>Install RIFE 4.6</a>, then enable Frame Generation 2×.</p>
+        </details>
+        <details>
+          <summary>Does Furami add input lag?</summary>
+          <p>In our test, enabling Frame Generation 2× added about <strong>32 ms</strong> of video delay — roughly one frame at 30 fps. We didn’t measure controller-to-screen latency. For precise timing, leave Frame Generation 2× off for the quickest response.</p>
+        </details>
+        <details>
+          <summary>Do I need a powerful PC?</summary>
+          <p>Not necessarily. Try a lighter capture mode, such as 1280×720 at 30 fps. For Frame Generation 2×, Performance mode reduces GPU load, though generated frames may look softer. <a href="#performance">See our test results.</a></p>
+        </details>
+        <details>
+          <summary>Is Furami free and open source?</summary>
+          <p>Yes. Furami is free to use, and its own source code is MIT-licensed; bundled components have their own licenses. You can <a href="#download">download the AppImage</a> or <a href={github}>browse the source</a>.</p>
+        </details>
+        <details>
+          <summary>Why use Furami instead of OBS Studio?</summary>
+          <p>Furami puts your console’s picture, audio and capture controls in one window. Leave frame generation off for the <a href="#performance">lowest latency</a>, or try <a href="#motion">Frame Generation 2× for smoother motion</a>. Furami doesn’t record or stream gameplay. For that, choose OBS Studio.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="band" id="download" aria-labelledby="download-title">
+      <div class="wrap chapter">
+        <p class="kicker">Download · Linux x86_64</p>
+        <h2 id="download-title">Your turn<span>.</span></h2>
+        <div class="split install">
+          <a class="download" href="https://github.com/Anthodev/furami/releases" data-download>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#fusion-download"/></svg>
+            Get the AppImage <span data-size>45 MiB</span>
+          </a>
+          <p>Get Furami from <a href={github + '/releases'}>GitHub Releases</a>. Verify the AppImage against <code>SHA256SUMS</code>, make it executable, then double-click to launch.</p>
+        </div>
+        <div class="split brew">
+          <div>
+            <h3>Install with Homebrew</h3>
+            <p>On Linux x86_64 with Homebrew 7.0.12 or newer, install the Cask. It installs <code>Furami.AppImage</code> in <code>~/Applications</code> and adds a desktop entry; it does not add a <code>furami</code> command to your <code>PATH</code>.</p>
+          </div>
+          <pre tabindex="0" aria-label="Furami Homebrew installation commands"><code>brew tap anthodev/furami https://github.com/Anthodev/furami.git
+brew trust --cask anthodev/furami/furami
+brew install --cask anthodev/furami/furami</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src={base + 'assets/furami.svg'} width="36" height="36" alt=""/>Furami</a>
+    <nav aria-label="Project">
+      <a href={github}>Source</a>
+      <a href={github + '/releases'}>Releases</a>
+      <a href={github + '/issues'}>Issues</a>
+    </nav>
+    <a class="more" href="#top">Back to top <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#fusion-jump"/></svg></a>
+  </footer>
+</div>
+
+<style>
+  .link-page {
+    --ink: #111224;
+    --panel: #181930;
+    --mist: #eff0ff;
+    --text: #c1c3de;
+    --periwinkle: #a9afff;
+    --cyan: #8ad6ff;
+    --pink: #f9b4d7;
+    --rule: #373852;
+    --mono: "IBM Plex Mono", monospace;
+    --display: "Barlow Condensed", Impact, sans-serif;
+    --heading: "Space Grotesk", Manrope, sans-serif;
+    --space: clamp(4rem, 7vw, 7rem);
+    --gutter: clamp(2.5rem, 6vw, 6rem);
+    color-scheme: dark;
+    color: var(--mist);
+    background: radial-gradient(ellipse 75% min(65vw, 70rem) at 72% min(32vw, 34rem), #302d5c, #1c1c39 44%, transparent 85%), var(--ink);
+    font: 500 1rem/1.6 Manrope, sans-serif;
+    overflow: clip;
+  }
+  .wrap { width: min(89%, 90rem); margin-inline: auto; }
+  .band { background-color: var(--panel); border-block: 1px solid var(--rule); }
+  .chapter { max-width: 84rem; padding-block: var(--space); }
+  .split, .bench {
+    display: grid;
+    grid-template-columns: minmax(0, .45fr) minmax(0, .55fr);
+    gap: var(--gutter);
+    align-items: start;
+  }
+  a { color: inherit; text-decoration: none; }
+  a:focus-visible, summary:focus-visible { outline: 3px solid var(--pink); outline-offset: 4px; border-radius: .25rem; }
+  .skip { position: absolute; z-index: 3; left: 1rem; top: .8rem; background: var(--ink); padding: 1rem; }
+  .skip:not(:focus) { clip-path: inset(50%); pointer-events: none; }
+  ::selection { color: var(--ink); background: #d7ceff; }
+  h1, h2, h3, p, dl, dd, ol { margin: 0; }
+  h1, h2 { font: 800 clamp(3.5rem, 6.35vw, 6.7rem)/.92 var(--display); letter-spacing: -.025em; text-transform: uppercase; }
+  h2 span { color: var(--periwinkle); }
+  h3, dt, summary { font: 700 clamp(1.25rem, 1.65vw, 1.55rem)/1.2 var(--heading); letter-spacing: -.035em; }
+  h3 { font-size: clamp(1.7rem, 2.45vw, 2.35rem); }
+  p, dd { color: var(--text); text-wrap: pretty; }
+  p a { color: #b7bdff; text-decoration: underline; text-underline-offset: .2em; }
+  strong { color: var(--mist); font-weight: 750; }
+  code { font-family: var(--mono); }
+  .kicker {
+    display: flex; align-items: center; gap: .75em; margin-bottom: 1.1rem;
+    color: var(--cyan); text-transform: uppercase; letter-spacing: .08em;
+    font: 500 clamp(.8rem, 1vw, .93rem)/1.3 var(--mono);
+  }
+  .kicker::before {
+    content: ""; width: 1.8em; height: .42em; border-radius: 2em;
+    background: linear-gradient(90deg, var(--periwinkle), var(--cyan)); box-shadow: 0 0 1.1em #8ad6ff46;
+  }
+  .icons { position: absolute; }
+  .icon { width: 1.15em; height: 1.15em; flex: none; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Masthead and poster */
+  header, footer, nav, .actions { display: flex; align-items: center; }
+  header, footer { gap: clamp(1rem, 2.5vw, 3rem); justify-content: space-between; }
+  header { min-height: clamp(5rem, 6.6vw, 6.75rem); border-bottom: 1px solid #ccccff24; }
+  .brand, .repo, .more, .quick, .download, nav a {
+    display: inline-flex; align-items: center; justify-content: center; gap: .5em;
+    width: fit-content; min-height: 44px; font-weight: 750; white-space: nowrap;
+  }
+  .brand { gap: .32em; font: 700 1.8rem/1 var(--heading); letter-spacing: -.055em; }
+  header .brand { margin-right: auto; }
+  nav { gap: clamp(1rem, 2.15vw, 2.7rem); color: #d2d3e8; }
+  nav a, .repo, .quick { font-size: .94rem; }
+  nav a { font-weight: 650; }
+  .repo { margin-left: auto; }
+  .quick { border-radius: .55rem; padding: .5rem 1rem; border: 1px solid #9fa4ef91; color: #e3e3ff; }
+  .more { color: #c4c9ff; }
+  .poster {
+    display: grid; grid-template-columns: 41% 59%; align-items: center;
+    padding-block: clamp(2rem, 3.25vw, 3.5rem) clamp(2.25rem, 4vw, 4rem);
+  }
+  .intro { min-width: 0; position: relative; z-index: 1; padding-bottom: 2vw; }
+  h1 {
+    font-size: min(8.85vw, 8.95rem); line-height: .855; letter-spacing: -.023em; color: #f7f6ff;
+    transform: skewX(-5deg); transform-origin: 0 50%;
+  }
+  h1 em {
+    font-style: normal; color: var(--periwinkle);
+    background: linear-gradient(110deg, #90acff, #ac9bff 62%, #d89de8 98%);
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  h1 span { -webkit-text-fill-color: var(--pink); }
+  .intro p {
+    margin-top: clamp(1.4rem, 2.35vw, 2.5rem); max-width: min(94%, 23em);
+    font-size: clamp(1rem, 1.35vw, 1.32rem); line-height: 1.57;
+  }
+  .actions { flex-wrap: wrap; gap: .65rem clamp(1rem, 1.9vw, 2rem); margin-top: clamp(1.45rem, 2.35vw, 2.45rem); }
+  .actions .icon, .download .icon { width: 1.45em; height: 1.45em; }
+  .actions .more { color: var(--cyan); }
+  .download {
+    min-height: 3.75rem; border-radius: .72rem; padding: .8rem 1.25rem; gap: .6rem;
+    font-size: 1.04rem; letter-spacing: -.02em; font-weight: 800; color: #14142d;
+    background: linear-gradient(115deg, #c0c6ff, #aea7ff); border: 1px solid #cdceff; border-bottom-color: #928bea;
+    box-shadow: 0 4px #655baf, 0 12px 26px -8px #665aca7a, inset 0 1px #e7eaff;
+  }
+  .download span { padding-left: .9em; margin-left: .25em; border-left: 1px solid #36357066; font: 500 .82em/1.4 var(--mono); letter-spacing: -.04em; }
+  .intro small { display: block; margin-top: 1.35rem; color: var(--text); font: 400 .8rem/1.4 var(--mono); }
+  nav a:hover, .repo:hover, .more:hover, p a:hover, summary:hover { color: white; }
+  .quick:hover { background-color: #a9afff1f; border-color: var(--periwinkle); }
+  .download:hover { filter: brightness(1.08); }
+  .download:active { transform: translateY(3px); box-shadow: 0 1px #655baf; }
+
+  /* Features */
+  #features { background-image: radial-gradient(ellipse 60% 75% at 20% 65%, #322d61, transparent 80%); }
+  #features h2 { margin-bottom: clamp(1.75rem, 2.65vw, 2.8rem); }
+  .directory { border-bottom: 1px solid var(--rule); }
+  .directory > div { position: relative; padding: 1.05rem 0 1.05rem clamp(2.25rem, 3.6vw, 3.5rem); border-top: 1px solid var(--rule); }
+  .directory dt span { position: absolute; left: 0; color: var(--cyan); font: 500 .94rem/1.8 var(--mono); letter-spacing: 0; }
+  .directory dd { margin-top: .35rem; line-height: 1.52; }
+
+  /* Desktop measurements */
+  .lead { align-items: end; margin-bottom: clamp(2rem, 4vw, 4rem); }
+  .lead > p { max-width: 48ch; font-size: clamp(1.1rem, 1.45vw, 1.38rem); line-height: 1.54; }
+  .lead strong { color: var(--cyan); white-space: nowrap; }
+  .bench { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(2rem, 5vw, 5rem); }
+  .bench > div { border-top: 2px solid #8686ca; padding-top: 1.55rem; }
+  .bench p { font-size: .95rem; }
+  .bench .deck { margin-top: .35rem; color: #c4c9ff; }
+  .chart, table { margin-block: 2rem; }
+  .chart { display: grid; gap: 1.25rem; }
+  .chart > div { position: relative; }
+  .chart dt, .requirements dt, tbody th { font: 700 1.1rem/1.3 var(--heading); letter-spacing: -.025em; }
+  .chart dt { padding-right: 5.5rem; }
+  .chart dd { font: 400 .81rem/1.3 var(--mono); }
+  .chart strong { position: absolute; right: 0; top: 0; font: 500 1rem/1.4 var(--mono); color: #bcc1ff; }
+  .chart > div:first-child strong { color: var(--cyan); }
+  .track { margin-block: .55rem .4rem; border-radius: 1rem; background: #2b2c47; }
+  .track span { display: block; height: .72rem; border-radius: inherit; background: linear-gradient(90deg, #8477e8, var(--periwinkle)); }
+  .chart > div:first-child .track span { background: linear-gradient(90deg, #688fff, var(--cyan)); }
+  table { width: 100%; border-collapse: collapse; text-align: right; font: 500 1rem/1.4 var(--mono); }
+  th, td { padding: 1.28rem .25rem; border-bottom: 1px solid var(--rule); }
+  th:first-child { padding-left: 0; text-align: left; }
+  th:last-child, td:last-child { padding-right: 0; }
+  thead th { padding-top: .5rem; color: var(--periwinkle); font-size: .88em; font-weight: 500; }
+  tbody tr:first-child { color: var(--cyan); }
+  .bench details { margin-top: 1.4rem; }
+  .bench summary { font-size: 1.13rem; }
+
+  /* Signal path */
+  .steps {
+    --art-width: clamp(7rem, 11vw, 10rem);
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gutter);
+    list-style: none; text-align: center; padding: 0; margin-block: clamp(2.5rem, 4vw, 4rem) var(--space);
+  }
+  .steps li { position: relative; }
+  .steps svg { display: block; width: var(--art-width); margin: 0 auto 1.5rem; filter: drop-shadow(0 10px 24px #8071e544); }
+  .steps h3 { font-size: clamp(1.45rem, 2vw, 2rem); }
+  .steps p { max-width: 34ch; margin: .6rem auto 0; }
+  .cable {
+    position: absolute; top: calc(var(--art-width) * .344); left: calc(100% + var(--gutter) / 2);
+    transform: translate(-50%, -50%); width: calc(100% + var(--gutter) - var(--art-width) - 2rem);
+    display: flex; align-items: center; justify-content: center; gap: .75rem;
+    color: var(--cyan); font: 500 .9rem/1.3 var(--mono); letter-spacing: .05em;
+  }
+  .cable::before, .cable::after { content: ""; flex: 1; height: 2px; background: linear-gradient(90deg, #7974bc, var(--cyan)); }
+  .cable::after { height: 12px; clip-path: polygon(0 42%, calc(100% - 6px) 42%, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, calc(100% - 6px) 58%, 0 58%); }
+  .requirements { padding-top: 2.5rem; border-top: 1px solid #5e5e84; }
+  .requirements p { max-width: 43ch; margin-block: 1rem .7rem; }
+  .requirements dl > div { display: grid; grid-template-columns: 6rem 1fr; gap: 1rem; }
+  .requirements dl > div + div { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+  .requirements dt { color: #c4c9ff; }
+
+  /* Disclosures and download */
+  details { border-top: 1px solid var(--rule); }
+  details:last-child { border-bottom: 1px solid var(--rule); }
+  details p { padding-bottom: 1.25rem; }
+  summary { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; list-style: none; padding-block: 1.35rem; cursor: pointer; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: "+"; color: var(--periwinkle); font: 400 1.75rem/1 var(--mono); }
+  details[open] summary::after { content: "−"; color: var(--cyan); }
+  #download { background-image: radial-gradient(ellipse 75% 180% at 75% 115%, #413777, transparent 80%); }
+  #download h2 { font-size: clamp(3.6rem, 11vw, 11.5rem); }
+  .install { align-items: center; margin-top: 2rem; }
+  .install p { max-width: 56ch; }
+  .brew { align-items: start; margin-top: 2.5rem; }
+  .brew h3 { margin-bottom: .65rem; }
+  .brew pre { margin: 0; padding: 1rem 1.1rem; overflow-x: auto; border: 1px solid var(--rule); border-radius: .75rem; background: #0d0f22; font: 400 .82rem/1.65 var(--mono); }
+  .brew pre:focus-visible { outline: 3px solid var(--pink); outline-offset: 4px; }
+  footer { padding-block: 2.5rem; }
+  footer .more .icon { transform: rotate(180deg); }
+
+  :global(#motion) { scroll-margin-block-start: clamp(2rem, 16svh, 10rem); }
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html:not(:has(:focus-visible))) { scroll-behavior: smooth; }
+    a, summary { transition: color .18s ease, transform .18s ease, filter .18s ease; }
+  }
+
+  @media (forced-colors: active) {
+    h1 em, h1 span { -webkit-text-fill-color: currentColor; }
+    .track { outline: 1px solid CanvasText; }
+    .track span { border: .36rem solid CanvasText; }
+  }
+  @media (max-width: 68rem) {
+    .download { padding: .65rem .85rem; gap: .45rem; min-height: 3.25rem; font-size: .92rem; }
+    .actions .more { font-size: .92rem; }
+    .actions .icon, .download .icon { width: 1.3em; height: 1.3em; }
+    .intro small { font-size: .76rem; }
+    .bench { gap: 2rem; }
+    .bench table { font-size: .9rem; }
+    tbody th { font-size: 1rem; }
+    .directory > div { padding-block: .9rem; }
+  }
+  @media (max-width: 63rem) {
+    header { flex-wrap: wrap; padding-top: .9rem; row-gap: .35rem; }
+    header nav { order: 1; width: 100%; justify-content: space-between; }
+    .brand { font-size: 1.55rem; }
+    .brand img { width: 2.35rem; height: auto; }
+    .steps { gap: 2rem; --gutter: 2rem; }
+    .steps p { font-size: .95rem; }
+    .bench { grid-template-columns: minmax(0, 1fr); gap: 3rem; }
+    .chart, table { margin-block: 1.6rem; }
+    th, td { padding-block: .95rem; }
+  }
+  @media (max-width: 52rem) {
+    .link-page {
+      --gutter: 2.25rem;
+      background-image: radial-gradient(ellipse 85% 40rem at 50% 45rem, #302d5c, #1c1c39 50%, transparent);
+    }
+    .split { grid-template-columns: minmax(0, 1fr); }
+    .poster { grid-template-columns: minmax(0, 1fr); gap: 1.75rem; }
+    .intro { text-align: center; padding: 0; }
+    h1 { font-size: min(17.5vw, 6.3rem); }
+    h2 { font-size: clamp(3.4rem, 9.5vw, 4.7rem); }
+    h2 br { display: none; }
+    .intro p { max-width: min(98%, 26rem); margin-inline: auto; text-wrap: balance; }
+    .actions { justify-content: center; }
+    .intro small { margin-top: 1.1rem; }
+    .chapter { max-width: 38rem; }
+    #features { background-image: radial-gradient(ellipse 105% 32rem at 50% 20rem, #322d61, transparent 80%); }
+    .lead, .requirements, #faq, .install { gap: 1.5rem; }
+    .steps { grid-template-columns: minmax(0, 1fr); text-align: left; gap: 3.25rem; --art-width: min(24vw, 7rem); }
+    .steps li { display: grid; grid-template-columns: var(--art-width) 1fr; gap: 1.1rem; align-items: center; }
+    .steps svg { margin: 0; }
+    .steps p { max-width: none; margin-top: .35rem; }
+    .cable { left: calc(var(--art-width) / 2); top: calc(100% + 1.625rem); width: auto; flex-direction: column; font-size: .8rem; gap: .4rem; }
+    .cable::before, .cable::after { flex: none; height: 1.1rem; width: 2px; background: linear-gradient(#7974bc, var(--cyan)); }
+    .cable::after { width: 12px; clip-path: polygon(42% 0, 42% 65%, 0 45%, 50% 100%, 100% 45%, 58% 65%, 58% 0); }
+    .requirements p { max-width: none; }
+    .install { justify-items: start; }
+    footer { flex-wrap: wrap; gap: 1rem; }
+  }
+  @media (max-width: 38rem) {
+    .wrap { width: calc(100% - 2.25rem); }
+    header { column-gap: .8rem; }
+    nav { gap: .5rem; }
+    nav a, .quick, .repo, footer .more { font-size: .85rem; }
+    .quick { padding-inline: .75rem; }
+    .requirements dl > div { grid-template-columns: 1fr; gap: .4rem; }
+    footer nav { order: 1; width: 100%; justify-content: space-between; }
+  }
+  @media (max-width: 27rem) {
+    .repo, header nav a[href="#compatibility"] { display: none; }
+    .actions { gap: .8rem; }
+    .download { font-size: .875rem; padding-inline: .7rem; }
+    .download span { margin-left: 0; padding-left: .55rem; }
+    .steps li { gap: .75rem; }
+    .bench table, tbody th { font-size: .8rem; }
+    th, td { padding-inline: .15rem; }
+    .chart dt { font-size: 1rem; }
+    .chart strong { font-size: .92rem; }
+  }
+  @media (max-width: 23rem) {
+    .actions .download .icon { display: none; }
+    .actions { gap: .7rem; }
+    .actions .more { gap: .3rem; font-size: .85rem; }
+  }
+</style>
