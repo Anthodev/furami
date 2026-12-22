@@ -155,6 +155,32 @@ raise SystemExit(4 if mode == "exit" else 0)
 
 
 class HarnessTest(unittest.TestCase):
+    def test_motion_distinguishes_cold_repeat_from_expected_cache_hit(self):
+        warmup = runpy.run_path(str(Path(__file__).with_name("test-warmup.py")))
+        tile = warmup["MOTION_TILE"]
+        uv = bytes([128]) * 64
+        a, b = tile + uv, tile[-9:] + tile[:-9] + uv
+        motion = tile[-4:] + tile[:-4] + uv
+
+        def check_fault(fault, message):
+            visits = []
+            previous = None
+
+            def job(left, right):
+                nonlocal previous
+                hit = previous == left
+                previous = right
+                if (left, right) != (a, b):
+                    return left
+                visits.append(hit)
+                return motion[:-1] + b"\x81" if visits == fault else motion
+
+            with self.assertRaisesRegex(RuntimeError, message):
+                warmup["cache_sequence"](job, len(tile), len(uv) // 2, 2)
+
+        check_fault([False, False], "cold motion outputs differ")
+        check_fault([False, False, True], "motion differs on expected cache hit")
+
     def invoke(self, mode, samples=3):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

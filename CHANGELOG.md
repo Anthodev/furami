@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- fix(framegen): keep RIFE RGB uploads alive until GPU work completes
 - perf(framegen): reuse Performance inputs and speed up YUV resizing
 - feat(framegen): add opt-in CPU and Vulkan profiling for RIFE
 - docs(website): present footprint measures as a list

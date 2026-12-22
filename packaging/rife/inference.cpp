@@ -222,7 +222,8 @@ struct Inference::Impl {
         reconstruction = std::move(pipeline);
     }
 
-    bool prepare(ncnn::VkCompute& cmd, const ncnn::Option& opt, const uint8_t* source, Prepared& input) {
+    bool prepare(ncnn::VkCompute& cmd, const ncnn::Option& opt, const uint8_t* source,
+                 Prepared& input, ncnn::VkMat& raw) {
         if (reconstruction) {
             // record_clone reads exactly the logical bytes into staging now.
             // Only ncnn's device allocation is rounded up to a multiple of 4.
@@ -240,7 +241,6 @@ struct Inference::Impl {
         RIFE_PROFILE(converted());
         if (in.empty())
             return false;
-        ncnn::VkMat raw;
         // record_clone copies this CPU input to staging before returning; the
         // same RGB scratch is reused for the second original and all outputs.
         cmd.record_clone(in, raw, opt);
@@ -387,9 +387,12 @@ struct Inference::Impl {
             second = snapshot.data();
         }
         {
+            // Keep RGB uploads alive until the first render waits for preprocessing to finish.
+            ncnn::VkMat raw_a, raw_b;
             ncnn::VkCompute cmd(&gpu);
             RIFE_PROFILE(begin(cmd));
-            if ((a.inference.empty() && !prepare(cmd, opt, first, a)) || !prepare(cmd, opt, second, b) ||
+            if ((a.inference.empty() && !prepare(cmd, opt, first, a, raw_a)) ||
+                !prepare(cmd, opt, second, b, raw_b) ||
                 !render(cmd, opt, a, b, 1.f / multiplier, output[0]))
                 return false;
             RIFE_PROFILE(returned());

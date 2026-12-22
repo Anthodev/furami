@@ -51,6 +51,8 @@ def cache_sequence(job, pixels, chroma, profile):
     # Cold references for this profile: each left frame differs in luma
     # from the previous right frame, so the input cache cannot hit.
     motion = job(a, b)
+    if job(a, b) != motion:  # Previous right is B, not A.
+        raise RuntimeError(f"{label}: cold motion outputs differ")
     v = job(av, av)
     u = job(bu, bu)
     if job(a, av) == v or job(b, bu) == u:
@@ -67,7 +69,8 @@ def cache_sequence(job, pixels, chroma, profile):
 
     job(bu, a)
     if job(a, b) != motion:
-        raise RuntimeError(f"{label}: cache hit changed motion output")
+        stage = "expected cache hit" if profile else "legacy replay"
+        raise RuntimeError(f"{label}: motion differs on {stage}")
     # Overwrite both shared slots: only a private snapshot can detect each jump.
     if job(bu, bu) != u:
         raise RuntimeError(f"{label}: stale input after U-only jump")
