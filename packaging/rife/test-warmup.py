@@ -13,6 +13,7 @@ from uuid import UUID
 
 PACKET = struct.Struct("<16I")
 MAGIC = 0x31465246
+MOTION_TILE = bytes([64, 88]) * 32 + bytes([160, 184]) * 32
 
 
 def packet(kind, *fields):
@@ -36,7 +37,7 @@ def memfd(stack, name, size=0, contents=None):
 
 def cache_sequence(job, pixels, chroma, profile):
     # Shift textured bands by nine pixels. A tile divides each 2560-pixel row.
-    tile = bytes([64, 88]) * 32 + bytes([160, 184]) * 32
+    tile = MOTION_TILE
     shifted = tile[-9:] + tile[:-9]
 
     def frame(pattern, u=128, v=128):
@@ -87,9 +88,22 @@ def check_native(job, pixels, chroma, profile):
         raise RuntimeError(f"2x profile {profile} {sampling}: expected {expected}")
 
 
+def measure_motion(job, pixels, chroma, samples):
+    # All profiling widths are multiples of the tile. The preceding right
+    # frame becomes the next left frame, as on a continuous ×2 stream.
+    tile = MOTION_TILE
+    uv = bytes([128]) * (2 * chroma)
+    left = tile * (pixels // len(tile)) + uv
+    for _ in range(samples):
+        tile = tile[-9:] + tile[:-9]
+        right = tile * (pixels // len(tile)) + uv
+        job(left, right)
+        left = right
+
+
 def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_request=False,
-          yuv422=False, require_native=False):
-    width, height = 2560, 1440
+          yuv422=False, require_native=False, measurement=None):
+    width, height = measurement.size if measurement else (2560, 1440)
     pixels = width * height
     pixel_format, chroma = (2, pixels // 2) if yuv422 else (1, pixels // 4)
     slot = pixels + 2 * chroma
@@ -113,12 +127,22 @@ def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_
             actions.append((os.POSIX_SPAWN_DUP2, source, target))
         env = os.environ.copy()
         env.pop("FURAMI_RIFE_PERFORMANCE", None)  # Match legacy's inference size to Normal.
+        if measurement:
+            env["FURAMI_RIFE_PROFILE"] = "1"
+            # Capture before DUP2 overwrites any original descriptor in 3..6.
+            actions.insert(0, (os.POSIX_SPAWN_DUP2, measurement.stderr.fileno(), 2))
+
+        def receive():
+            if measurement:
+                measurement.wait(parent)
+            return parent.recv(PACKET.size)
+
         pid = os.posix_spawn(helper, [helper], env, file_actions=actions)
         child.close()
         try:
             parent.sendall(packet(1, width, height, pixel_format, multiplier,
                                   *struct.unpack("<4I", uuid.bytes), 2, 1, 0, 0, profile, reserved))
-            reply = parent.recv(PACKET.size)
+            reply = receive()
             if expect_bad_request:
                 if reply != packet(5, 1):
                     raise RuntimeError(
@@ -134,26 +158,34 @@ def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_
                         raise RuntimeError(f"{multiplier}x: output slot untouched at {stage}")
 
             results = []
+            seq = 0
 
             def job(left, right):
-                seq = len(results) + 1
+                nonlocal seq
+                seq += 1
                 mapping[:slot] = left
                 mapping[slot:2 * slot] = right
                 mapping[outputs] = untouched * (multiplier - 1)
                 parent.sendall(packet(3, seq, 0))
-                if parent.recv(PACKET.size) != packet(4, seq, 0):
+                if receive() != packet(4, seq, 0):
                     raise RuntimeError(f"{multiplier}x: missing result for job {seq}")
                 check_outputs("Result")
-                results.append(mapping[outputs])
-                return results[-1]
+                if not measurement:
+                    results.append(mapping[outputs])
+                    return results[-1]
 
             check_outputs("Ready")
-            gray = bytes([96]) * pixels + bytes([128]) * (slot - pixels)
-            job(gray, gray)
-            if multiplier == 2:
-                cache_sequence(job, pixels, chroma, profile)
-            if require_native:
-                check_native(job, pixels, chroma, profile)
+            if measurement:
+                measure_motion(job, pixels, chroma, measurement.samples)
+                parent.close()
+                measurement.wait_for_exit(pid)
+            else:
+                gray = bytes([96]) * pixels + bytes([128]) * (slot - pixels)
+                job(gray, gray)
+                if multiplier == 2:
+                    cache_sequence(job, pixels, chroma, profile)
+                if require_native:
+                    check_native(job, pixels, chroma, profile)
         except BaseException:
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
@@ -173,8 +205,31 @@ if __name__ == "__main__":
     parser.add_argument("uuid", type=UUID)
     parser.add_argument("--require-native", action="store_true",
                         help="require native YUV reconstruction in both upscaled profiles (4:2:0 and 4:2:2)")
+    parser.add_argument("--profile", action="store_true",
+                        help="report unpaced synthetic ×2 timings for all four profiles as JSON "
+                             "(diagnostic helper, Linux 5.3+)")
+    parser.add_argument("--samples", type=int, help="jobs per profile, 1..1000 (default: 100)")
+    parser.add_argument("--size", choices=("1280x720", "1920x1080", "2560x1440", "3840x2160"),
+                        help="synthetic input size, not inference size (default: 1920x1080)")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--yuv420", action="store_true", help="profile 4:2:0 (default)")
+    formats.add_argument("--yuv422", action="store_true", help="profile 4:2:2")
     args = parser.parse_args()
     target = str(args.helper.resolve()), args.model, args.uuid
+    if args.profile:
+        from profile_rife import report
+
+        if args.require_native:
+            parser.error("--require-native is a warm-up check, not a profiling option")
+        if args.samples is not None and not 1 <= args.samples <= 1000:
+            parser.error("--samples must be between 1 and 1000")
+        try:
+            print(report(check, target, args.size or "1920x1080", args.samples or 100, args.yuv422))
+        except (OSError, RuntimeError) as error:
+            parser.exit(1, f"{error}\n")
+        parser.exit()
+    if args.samples is not None or args.size or args.yuv420 or args.yuv422:
+        parser.error("--samples, --size and YUV selection require --profile")
     check(*target, 2, profile=5, expect_bad_request=True)
     check(*target, 2, reserved=1, expect_bad_request=True)
     for profile in (3, 4):

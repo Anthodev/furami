@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- feat(framegen): add opt-in CPU and Vulkan profiling for RIFE
 - docs(website): present footprint measures as a list
 - docs(website): add the normal-mode frame generation measure to the footprint
 - docs(website): publish Furami's measured resource footprint

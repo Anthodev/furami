@@ -14,6 +14,30 @@ foreach(option IN ITEMS NCNN_SYSTEM_GLSLANG NCNN_SHARED_LIB NCNN_BUILD_TOOLS NCN
         NCNN_DISABLE_EXCEPTION NCNN_DISABLE_RTTI)
     set(${option} OFF CACHE BOOL "" FORCE)
 endforeach()
+option(FURAMI_RIFE_DIAGNOSTICS "Build only the instrumentable helper, not the release helper" OFF)
+if(FURAMI_RIFE_DIAGNOSTICS)
+    # NCNN_BENCHMARK also instruments Net::forward_layer and writes its own
+    # query IDs. Enable only VkCompute's query API, in a private source copy.
+    set(NCNN_BENCHMARK OFF CACHE BOOL "" FORCE)
+    set(profile_source "${CMAKE_CURRENT_BINARY_DIR}/profile-ncnn")
+    file(COPY "${FURAMI_NCNN_SOURCE}/CMakeLists.txt" "${FURAMI_NCNN_SOURCE}/cmake"
+        "${FURAMI_NCNN_SOURCE}/glslang" "${FURAMI_NCNN_SOURCE}/src"
+        DESTINATION "${profile_source}" PATTERN ".git" EXCLUDE)
+    foreach(file IN ITEMS command.h command.cpp)
+        file(READ "${FURAMI_NCNN_SOURCE}/src/${file}" contents)
+        string(REPLACE "#if NCNN_BENCHMARK" "#if 1" contents "${contents}")
+        file(WRITE "${profile_source}/src/${file}" "${contents}")
+    endforeach()
+    # Cover transfers as well as dispatches in both recording paths. Do
+    # not let VK_NOT_READY pass as success with stale/partial results.
+    execute_process(COMMAND patch --batch --forward --fuzz=0 "${profile_source}/src/command.cpp"
+        -i "${CMAKE_CURRENT_SOURCE_DIR}/profile-command.patch" RESULT_VARIABLE profile_status)
+    if(NOT profile_status EQUAL 0)
+        message(FATAL_ERROR "Failed to apply the diagnostic VkCompute patch")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS profile-command.patch)
+    set(FURAMI_NCNN_SOURCE "${profile_source}")
+endif()
 add_subdirectory("${FURAMI_NCNN_SOURCE}" ncnn EXCLUDE_FROM_ALL)
 
 foreach(shader IN ITEMS warp warp_pack4 warp_pack8 rife_preproc rife_postproc rife_v4_timestep native)
@@ -55,7 +79,12 @@ function(add_rife_executable target main)
     target_link_libraries(${target} PRIVATE ncnn)
 endfunction()
 
-add_rife_executable(furami-rife-helper helper.cpp)
+if(FURAMI_RIFE_DIAGNOSTICS)
+    add_rife_executable(furami-rife-helper-diagnostic helper.cpp)
+    target_compile_definitions(furami-rife-helper-diagnostic PRIVATE FURAMI_RIFE_DIAGNOSTICS=1)
+else()
+    add_rife_executable(furami-rife-helper helper.cpp)
+endif()
 if(FURAMI_RIFE_BUILD_TESTS)
     add_rife_executable(test-native test-native.cpp)
     target_include_directories(test-native PRIVATE "${FURAMI_NCNN_SOURCE}/glslang")

@@ -117,6 +117,51 @@ cmake -S . -B "$out" -DFURAMI_RIFE_BUILD_TESTS=ON \
 cmake --build "$out" --target test-native && "$out/test-native"
 ```
 
+## Local profiling
+
+Run synthetic ×2 jobs back to back for profiles 1–4, without capture or
+display. This measures helper work, not playback FPS or end-to-end latency.
+Do not deploy or redistribute the diagnostic helper.
+
+From the checkout, use the verified `sources.lock` inputs as in `build.sh`:
+RIFE files in `/abs/rife`, ncnn unpacked in `/abs/ncnn` and glslang in
+`/abs/ncnn/glslang`. On Linux 5.3+, pass the installed RIFE 4.6 model
+directory and the Vulkan `deviceUUID` explicitly:
+
+```sh
+out=$(mktemp -d)
+cmake -S packaging/rife -B "$out" -DCMAKE_BUILD_TYPE=Release \
+    -DFURAMI_RIFE_DIAGNOSTICS=ON -DFURAMI_NCNN_SOURCE=/abs/ncnn \
+    -DFURAMI_RIFE_SOURCE=/abs/rife
+cmake --build "$out" --target furami-rife-helper-diagnostic --parallel 2
+python3 packaging/rife/test-warmup.py "$out/furami-rife-helper-diagnostic" \
+    /abs/model VULKAN_UUID --profile --samples 100 --size 2560x1440
+```
+
+The launcher sets `FURAMI_RIFE_PROFILE=1` for the helper. Add `--yuv422`
+for 4:2:2 instead of 4:2:0. `--size` sets the input size, not the inference
+cap. `--samples` counts jobs per profile after warm-up. The JSON report
+includes cache hits and the actual reconstruction path.
+
+- **Timings:** p50, p95 and p99 use nearest rank in microseconds (p95 is
+  the 95th smallest of 100 values). Each metric excludes missing values
+  from its `count` and reports `null` percentiles if none remain. Check
+  `gpu_status` for missing Vulkan timestamps.
+- **Overlap:** `total_us` is wall time. `prepare_us` includes input conversion
+  and `submit_wait_us` overlaps `gpu_us`. Do not add these timings.
+- **Transfers:** `logical_bytes` estimates total upload and download payloads,
+  not PCIe traffic. Vulkan timestamps bracket command groups; neither
+  `gpu_prepare_us` nor `gpu_download_us` isolates transfer time.
+
+Check the counters and reporting without a GPU or model:
+
+```sh
+out=$(mktemp -d)
+c++ -std=c++17 packaging/rife/profile-unit.cpp -o "$out/profile-unit" &&
+    "$out/profile-unit"
+python3 packaging/rife/test-profile.py
+```
+
 ## Model installation and licensing
 
 `sources.lock` is the integrity receipt for the compiled toolchain. Model

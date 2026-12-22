@@ -1,0 +1,18 @@
+--- a/command.cpp
++++ b/command.cpp
+@@ -1841 +1841,2 @@
+-            vkCmdWriteTimestamp(d->compute_command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, d->query_pool, query);
++            vkCmdWriteTimestamp(d->compute_command_buffer, query == 0 ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++                                d->query_pool, query);
+@@ -2380 +2381,2 @@
+-                    vkCmdWriteTimestamp(r.command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, d->query_pool, r.write_timestamp.query);
++                    vkCmdWriteTimestamp(r.command_buffer, r.write_timestamp.query == 0 ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++                                        d->query_pool, r.write_timestamp.query);
+@@ -2567 +2569,2 @@
++        d->query_pool = 0;
+         NCNN_LOGE("vkCreateQueryPool failed %d", ret);
+@@ -2590 +2593,3 @@
+-    if (ret != VK_SUCCESS && ret != VK_NOT_READY)
++    if (ret == VK_NOT_READY)
++        return -1;
++    if (ret != VK_SUCCESS)

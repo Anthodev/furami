@@ -14,6 +14,15 @@
 #include <cstring>
 #include <vector>
 
+#if FURAMI_RIFE_DIAGNOSTICS
+#include "rife_profile.h"
+#include <cstdlib>
+#include <optional>
+#define RIFE_PROFILE(call) do { if (profile) profile->call; } while (false)
+#else
+#define RIFE_PROFILE(call) ((void)0)
+#endif
+
 namespace furami {
 
 const ncnn::VulkanDevice* select_device(const std::array<uint8_t, 16>& uuid) {
@@ -112,6 +121,25 @@ struct Inference::Impl {
     std::unique_ptr<ncnn::Pipeline> reconstruction;
     std::vector<ncnn::vk_constant_type> native_params;
 
+#if FURAMI_RIFE_DIAGNOSTICS
+    std::optional<Profile> profile;
+
+    void enable_profile() {
+        if (!Profile::requested(std::getenv("FURAMI_RIFE_PROFILE"), wire.inference_profile))
+            return;
+
+        const auto device = gpu.info.physical_device();
+        const auto compute = gpu.info.compute_queue_family_index();
+        uint32_t count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(count);
+        if (count)
+            vkGetPhysicalDeviceQueueFamilyProperties(device, &count, families.data());
+        const auto bits = compute < count ? families[compute].timestampValidBits : 0;
+        profile.emplace(wire, size, bits, gpu.info.timestamp_period());
+    }
+#endif
+
     Impl(const ncnn::VulkanDevice& device, Layout layout)
         : gpu(device), wire(layout), converter(layout), size(converter.inference_size()),
           padded{(size.width + 31) & ~31, (size.height + 31) & ~31}, rgb(size.pixels() * 3),
@@ -158,6 +186,9 @@ struct Inference::Impl {
             !compile(post, rife_postproc_comp_data, sizeof(rife_postproc_comp_data), net.opt, rgb_order) ||
             !compile(time, rife_v4_timestep_comp_data, sizeof(rife_v4_timestep_comp_data), net.opt, {}))
             return LoadResult::UnsupportedGpu;
+#if FURAMI_RIFE_DIAGNOSTICS
+        enable_profile();
+#endif
         return LoadResult::Ready;
     }
 
@@ -200,10 +231,12 @@ struct Inference::Impl {
                 return false;
         }
         auto& prepared = input.inference;
+        RIFE_PROFILE(converting());
         converter.input(source, rgb.data());
         const auto in = opt.use_int8_storage
             ? ncnn::Mat(size.width, size.height, rgb.data(), std::size_t{3}, 1)
             : ncnn::Mat::from_pixels(rgb.data(), ncnn::Mat::PIXEL_RGB, size.width, size.height);
+        RIFE_PROFILE(converted());
         if (in.empty())
             return false;
         ncnn::VkMat raw;
@@ -222,6 +255,7 @@ struct Inference::Impl {
 
     bool download(ncnn::VkCompute& cmd, const ncnn::Option& opt,
                   const ncnn::VkMat& result, ncnn::Mat& destination) {
+        RIFE_PROFILE(output_ready(cmd));
         ncnn::VkMat mapped;
         if (!result.allocator->mappable) {
             ncnn::Option copy = opt;
@@ -231,6 +265,10 @@ struct Inference::Impl {
                 return false;
         }
         cmd.record_clone(mapped.empty() ? result : mapped, destination, opt);
+#if FURAMI_RIFE_DIAGNOSTICS
+        if (profile)
+            return !destination.empty() && profile->submit(cmd);
+#endif
         return !destination.empty() && cmd.submit_and_wait() == 0;
     }
 
@@ -252,6 +290,7 @@ struct Inference::Impl {
             a.total() != wire.bytes() || b.total() != wire.bytes())
             return false;
 
+        RIFE_PROFILE(inferred(cmd));
         const int length = static_cast<int>(wire.bytes());
         ncnn::VkMat frame(length, std::size_t{1}, 1, blob);
         if (frame.empty())
@@ -268,6 +307,7 @@ struct Inference::Impl {
 
     bool render(ncnn::VkCompute& cmd, const ncnn::Option& opt, const Prepared& a,
                 const Prepared& b, float t, uint8_t* dst) {
+        RIFE_PROFILE(prepared(cmd));
         ncnn::VkMat time_map;
         time_map.create(padded.width, padded.height, 1, opt.use_fp16_storage ? std::size_t{2} : 4, 1, blob);
         if (time_map.empty())
@@ -291,6 +331,7 @@ struct Inference::Impl {
             frame.h != padded.height || frame.c != 3 || frame.elempack != 1)
             return false;
 
+        RIFE_PROFILE(inferred(cmd));
         ncnn::VkMat cropped;
         if (opt.use_int8_storage)
             cropped.create(size.width, size.height, std::size_t{3}, 1, blob);
@@ -317,6 +358,7 @@ struct Inference::Impl {
 
     bool interpolate(const uint8_t* first, const uint8_t* second,
                      const std::array<uint8_t*, 3>& output, int multiplier) {
+        RIFE_PROFILE(start(first == second, multiplier));
         ncnn::Option opt = net.opt;
         opt.blob_vkallocator = blob;
         opt.workspace_vkallocator = blob;
@@ -336,6 +378,7 @@ struct Inference::Impl {
             a = previous_b;
         previous_b = {};
 
+        RIFE_PROFILE(inputs(!a.inference.empty(), bool(reconstruction), opt.use_int8_storage));
         // Reuse the private buffer, not the shared slot, as the source for B.
         // On failure both the snapshot and the tensors die with this job.
         if (cache) {
@@ -344,14 +387,18 @@ struct Inference::Impl {
         }
         {
             ncnn::VkCompute cmd(&gpu);
+            RIFE_PROFILE(begin(cmd));
             if ((a.inference.empty() && !prepare(cmd, opt, first, a)) || !prepare(cmd, opt, second, b) ||
                 !render(cmd, opt, a, b, 1.f / multiplier, output[0]))
                 return false;
+            RIFE_PROFILE(returned());
         }
         for (int i = 2; i < multiplier; ++i) {
             ncnn::VkCompute cmd(&gpu);
+            RIFE_PROFILE(begin(cmd));
             if (!render(cmd, opt, a, b, float(i) / multiplier, output[i - 1]))
                 return false;
+            RIFE_PROFILE(returned());
         }
         if (cache) {
             previous_yuv.swap(snapshot);
@@ -366,7 +413,14 @@ Inference::~Inference() = default;
 LoadResult Inference::load(std::FILE* param, std::FILE* model) { return impl_->load(param, model); }
 bool Inference::interpolate(const uint8_t* a, const uint8_t* b,
                             const std::array<uint8_t*, 3>& output, int multiplier) {
+#if FURAMI_RIFE_DIAGNOSTICS
+    const bool success = impl_->interpolate(a, b, output, multiplier);
+    if (success && impl_->profile)
+        impl_->profile->emit();
+    return success;
+#else
     return impl_->interpolate(a, b, output, multiplier);
+#endif
 }
 
 } // namespace furami
