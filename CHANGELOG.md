@@ -2,13 +2,23 @@
 
 ## [Unreleased]
 
-- fix(framegen): keep RIFE RGB uploads alive until GPU work completes
-- perf(framegen): reuse Performance inputs and speed up YUV resizing
-- feat(framegen): add opt-in CPU and Vulkan profiling for RIFE
-- docs(website): present footprint measures as a list
-- docs(website): add the normal-mode frame generation measure to the footprint
-- docs(website): publish Furami's measured resource footprint
-- chore(release): bump version to 2.7.4 and update changelog
+- chore(release): bump version to 2.7.5 and update changelog
+
+## [2.7.5] - 2026-12-23
+
+### Features
+
+- feat(framegen): add opt-in CPU and Vulkan profiling for RIFE ([9aa438ef](https://github.com/Anthodev/furami/commit/9aa438eff87ba2e679c3aeb68496c89ae1291c7a)). Profiling is opt-in (`FURAMI_RIFE_PROFILE=1`, diagnostic helper only): CPU timers and Vulkan timestamps are reported in JSON with p50/p95/p99, cache hits and transfer estimates. It measures helper work, not playback FPS or end-to-end latency.
+
+### Changes
+
+- perf(framegen): reuse Performance inputs and speed up YUV resizing ([c346d54f](https://github.com/Anthodev/furami/commit/c346d54fbf2e06a068bf2ef65a19334a46936bdd)). Classic Performance at ×2 now also caches the second input's prepared GPU tensor (up to 2560×1440, reused only on a byte-identical next first input), and the CPU YUV resize takes a single-load path for small horizontal scales. This cuts repeated input preparation and resize work; it does not change RIFE inference itself.
+
+### Fixes
+
+- fix(framegen): keep RIFE RGB uploads alive until GPU work completes ([2b4f61e5](https://github.com/Anthodev/furami/commit/2b4f61e58bc68966af44f482a94092c1992c154b)). RGB upload buffers now stay alive until the first render waits for preprocessing to finish, instead of being released while GPU work may still read them. Checked subjectively with a controller on ShadowCast; no new end-to-end latency figure is claimed for this fix.
+
+Full changelog: [v2.7.4...v2.7.5](https://github.com/Anthodev/furami/compare/v2.7.4...v2.7.5)
 
 ## [2.7.4] - 2026-12-20
 
