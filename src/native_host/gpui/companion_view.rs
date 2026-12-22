@@ -1690,7 +1690,8 @@ mod interaction_tests {
             .collect();
 
         let mut host = HostState::new(runtime, None, "");
-        host.view.snapshot = Some(snapshot.into());
+        let fixture = Rc::new(snapshot);
+        host.view.snapshot = Some(Rc::clone(&fixture));
         host.overlay_opacity = 1.;
         host.started = true;
         host.chrome
@@ -1744,6 +1745,16 @@ mod interaction_tests {
             cx.simulate_mouse_up(point, MouseButton::Left, gpui::Modifiers::default());
             cx.update(|window, cx| window.draw(cx).clear(cx));
         };
+        // Opening a device selector refreshes the runtime catalog. A new
+        // projection can replace our synthetic rows, but the open choice
+        // and focus belong to the view and must survive the refresh.
+        let restore_fixture = |cx: &mut VisualTestContext| {
+            view.update(cx, |_, cx| {
+                state.borrow_mut().view.snapshot = Some(Rc::clone(&fixture));
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
         let mut sides = [false; 2];
         for (section, id, list_id, first_enabled, end_rows) in matrix {
             view.update(cx, |_, view_cx| {
@@ -1764,6 +1775,7 @@ mod interaction_tests {
             };
             let closed = bounds(cx);
             click(cx, closed.1.center());
+            restore_fixture(cx);
             let list = cx.debug_bounds(list_id).expect("list painted");
             let below = list.top() >= closed.1.bottom();
             assert!(
@@ -1837,7 +1849,7 @@ mod interaction_tests {
             assert_eq!(bounds(cx), closed, "{id} closed");
 
             activate_with_enter(cx);
-            cx.update(|window, cx| window.draw(cx).clear(cx));
+            restore_fixture(cx);
             assert!(
                 cx.debug_bounds(list_id).is_some(),
                 "{id} opened by keyboard"

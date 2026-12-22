@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- test(gpui): stabilize capture format dropdown fixture
 - chore(release): bump version to 2.7.5 and update changelog
 
 ## [2.7.5] - 2026-12-23
@@ -17,6 +18,8 @@
 ### Fixes
 
 - fix(framegen): keep RIFE RGB uploads alive until GPU work completes ([2b4f61e5](https://github.com/Anthodev/furami/commit/2b4f61e58bc68966af44f482a94092c1992c154b)). RGB upload buffers now stay alive until the first render waits for preprocessing to finish, instead of being released while GPU work may still read them. Checked subjectively with a controller on ShadowCast; no new end-to-end latency figure is claimed for this fix.
+
+- Preserve the synthetic capture format choices in the GPUI navigation test when opening the dropdown refreshes the device catalog. This stabilizes the test without changing application behavior.
 
 Full changelog: [v2.7.4...v2.7.5](https://github.com/Anthodev/furami/compare/v2.7.4...v2.7.5)
 
