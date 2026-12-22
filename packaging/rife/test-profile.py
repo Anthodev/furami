@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Exercise the synthetic RIFE report without Vulkan or model weights."""
+"""Test reports on CPU by default; --check-cache probes a diagnostic helper."""
+import argparse
 import json
 import os
+import runpy
 import socket
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from uuid import UUID
 
-from profile_rife import Measurement, summarize
+from profile_rife import Measurement, read_jobs, summarize
 
 
 def record(**fields):
@@ -210,5 +213,56 @@ class HarnessTest(unittest.TestCase):
                 self.assertIn(b"--samples", result.stderr)
 
 
+def cache_probe(job, pixels, chroma, _samples):
+    # First A is identical to the helper's limited-range warm-up slot.
+    uv = bytes([128]) * (2 * chroma)
+    b = bytes([96]) * pixels + uv
+    job(bytes([16]) * pixels + uv, b)
+    job(b, b)
+    for end in (pixels, pixels + chroma, pixels + 2 * chroma):
+        changed = bytearray(b)
+        changed[end - 1] ^= 1
+        job(changed, b)
+
+
+def check_cache(helper, model, uuid):
+    check = runpy.run_path(str(Path(__file__).with_name("test-warmup.py")))["check"]
+    cases = (
+        ((2560, 1440), 2, True),
+        ((2688, 1280), 2, True),  # A pixel budget, not a width limit.
+        ((2560, 1442), 2, False),
+        ((1280, 720), 4, False),
+    )
+    for size, multiplier, eligible in cases:
+        for yuv422 in (False, True):
+            expected = [False, eligible, False, False, False]
+            reader, writer = socket.socketpair()
+            with reader, writer:
+                measurement = Measurement(reader, writer, size, len(expected))
+                check(str(helper.resolve()), model, uuid, multiplier, profile=2, yuv422=yuv422,
+                      measurement=measurement, workload=cache_probe)
+                measurement.finish(2)
+                rows = read_jobs(measurement.log, 2, len(expected))
+            label = f"Performance {size} ×{multiplier} yuv422={yuv422}"
+            hits = [row["cache_hit"] for row in rows]
+            if hits != expected:
+                raise RuntimeError(f"{label}: expected cache hits {expected}, got {hits}")
+            # Classic uploads and downloads use the same RGB representation.
+            for row, hit in zip(rows, expected, strict=True):
+                rgb, remainder = divmod(row["download_bytes"], multiplier - 1)
+                if remainder or not rgb or row["upload_bytes"] != (1 if hit else 2) * rgb:
+                    raise RuntimeError(f"{label}: inconsistent upload count")
+            print(f"{label}: cache and upload counts passed")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["--check-cache"]:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--check-cache", action="store_true")
+        parser.add_argument("helper", type=Path)
+        parser.add_argument("model", type=Path)
+        parser.add_argument("uuid", type=UUID)
+        args = parser.parse_args()
+        check_cache(args.helper, args.model, args.uuid)
+    else:
+        unittest.main()

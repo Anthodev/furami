@@ -147,7 +147,8 @@ struct Inference::Impl {
           staging(gpu.acquire_staging_allocator()),
           // Even when inference is downscaled, the private YUV copy is full
           // resolution. Cap it at 7,372,800 bytes for the largest format (4:2:2).
-          cache_bytes((layout.inference_profile == InferenceProfile::Normal || upscaled(layout.inference_profile)) &&
+          cache_bytes((layout.inference_profile == InferenceProfile::Normal ||
+                       layout.inference_profile == InferenceProfile::Performance || upscaled(layout.inference_profile)) &&
                       layout.size.pixels() <= 2560u * 1440u ? layout.bytes() : 0) {}
 
     ~Impl() {

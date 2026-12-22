@@ -102,7 +102,7 @@ def measure_motion(job, pixels, chroma, samples):
 
 
 def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_request=False,
-          yuv422=False, require_native=False, measurement=None):
+          yuv422=False, require_native=False, measurement=None, workload=measure_motion):
     width, height = measurement.size if measurement else (2560, 1440)
     pixels = width * height
     pixel_format, chroma = (2, pixels // 2) if yuv422 else (1, pixels // 4)
@@ -176,7 +176,7 @@ def check(helper, model, uuid, multiplier, *, profile=0, reserved=0, expect_bad_
 
             check_outputs("Ready")
             if measurement:
-                measure_motion(job, pixels, chroma, measurement.samples)
+                workload(job, pixels, chroma, measurement.samples)
                 parent.close()
                 measurement.wait_for_exit(pid)
             else:

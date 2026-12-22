@@ -44,15 +44,16 @@ static bool check(Layout layout) {
     return true;
 }
 
-// Independent bilinear reference for centered 4:2:0. Exercise the horizontal
+// Independent bilinear reference for centered 4:2:0 and 4:2:2. Exercise the horizontal
 // SIMD tail as well as clamping on both ends of each row (854 and 427 pixels).
-static std::vector<uint8_t> resize420(const std::vector<uint8_t>& input, Size from, Size to) {
+static std::vector<uint8_t> resize_centered(const std::vector<uint8_t>& input, Layout from, Layout to) {
     std::vector<uint8_t> result;
-    result.reserve(to.pixels() * 3 / 2);
+    result.reserve(to.bytes());
     const auto* src = input.data();
     for (int divisor : {1, 2, 2}) {
-        const int sw = from.width / divisor, sh = from.height / divisor;
-        const int dw = to.width / divisor, dh = to.height / divisor;
+        const int rows = divisor == 1 ? 1 : from.chroma_rows;
+        const int sw = from.size.width / divisor, sh = from.size.height / rows;
+        const int dw = to.size.width / divisor, dh = to.size.height / rows;
         for (int y = 0; y < dh; ++y) {
             const double v = std::clamp((y + 0.5) * sh / dh - 0.5, 0.0, double(sh - 1));
             const int y0 = int(v), y1 = std::min(y0 + 1, sh - 1);
@@ -73,9 +74,10 @@ static std::vector<uint8_t> resize420(const std::vector<uint8_t>& input, Size fr
 }
 
 static bool check_resize(const char* mode, Size size,
-                         InferenceProfile profile = InferenceProfile::Legacy) {
+                         InferenceProfile profile = InferenceProfile::Legacy,
+                         Size capture = {1920, 1080}, int rows = 2) {
     setenv("FURAMI_RIFE_PERFORMANCE", mode, 1);
-    Layout wire{{1920, 1080}, 2, true, false, 128, 128, profile};
+    Layout wire{capture, rows, true, false, 128, rows == 2 ? 128 : 0, profile};
     Layout small = wire;
     small.size = size;
     YuvRgb converter(wire), native(small);
@@ -87,12 +89,12 @@ static bool check_resize(const char* mode, Size size,
     for (auto& sample : input)
         sample = static_cast<uint8_t>(random());
     converter.input(input.data(), rgb.data());
-    native.input(resize420(input, wire.size, small.size).data(), expected.data());
+    native.input(resize_centered(input, wire, small).data(), expected.data());
     if (rgb != expected)
         return false;
     converter.output(rgb.data(), output.data());
     native.output(rgb.data(), native_output.data());
-    return output == resize420(native_output, small.size, wire.size);
+    return output == resize_centered(native_output, small, wire);
 }
 
 int main() {
@@ -101,8 +103,11 @@ int main() {
         !check_resize("480", {1152, 648}, InferenceProfile::NormalUpscaled) ||
         !check_resize("0", {854, 480}, InferenceProfile::PerformanceUpscaled) ||
         !check_resize("480", {1280, 720}, InferenceProfile::Normal) ||
-        !check_resize("0", {854, 480}, InferenceProfile::Performance)) {
-        std::fprintf(stderr, "Resize differs from the centered 4:2:0 reference\n");
+        !check_resize("0", {854, 480}, InferenceProfile::Performance) ||
+        // Generic path: integer vertical taps, then the exact one-load limit (dx = 2).
+        !check_resize("0", {854, 480}, InferenceProfile::Performance, {2560, 1440}) ||
+        !check_resize("0", {854, 478}, InferenceProfile::Performance, {1708, 958}, 1)) {
+        std::fprintf(stderr, "Resize differs from the centered reference\n");
         return 1;
     }
     for (int rows : {1, 2})

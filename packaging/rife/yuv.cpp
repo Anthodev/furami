@@ -339,22 +339,25 @@ void upscale3x(const uint8_t* __restrict src, int aw, int ah,
 }
 
 #ifdef FURAMI_SSSE3
-// Gather two sets of four (lo, hi) byte pairs using one shuffle mask.
+// Gather eight (lo, hi) byte pairs using one shuffle mask.
 struct HorizontalBlock {
     int start[2];
     uint8_t mask[16];
     uint16_t weight[8];
 };
 
+template <bool SingleLoad>
 __attribute__((target("ssse3")))
 void filter_blocks(const uint8_t* src, uint16_t* out, const HorizontalBlock* blocks, int count) {
     for (int i = 0; i < count; ++i) {
         const auto& b = blocks[i];
         const auto mask = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b.mask));
         const auto a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + b.start[0]));
-        const auto c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + b.start[1]));
-        const auto pairs = _mm_unpacklo_epi64(_mm_shuffle_epi8(a, mask),
-                                               _mm_srli_si128(_mm_shuffle_epi8(c, mask), 8));
+        auto pairs = _mm_shuffle_epi8(a, mask);
+        if constexpr (!SingleLoad) {
+            const auto c = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + b.start[1]));
+            pairs = _mm_unpacklo_epi64(pairs, _mm_srli_si128(_mm_shuffle_epi8(c, mask), 8));
+        }
         // lo * 256 + (hi - lo) * w1. The difference fits in signed 16 bits;
         // modular multiply/add is exact since the final result fits in uint16_t.
         const auto diff = _mm_maddubs_epi16(pairs, _mm_set1_epi16(0x01ff));
@@ -423,16 +426,18 @@ void resize_plane(const uint8_t* __restrict src, int aw, int ah,
 #ifdef FURAMI_SSSE3
     constexpr int max_width = 4096; // Bound the stack scratch; wider planes stay scalar.
     HorizontalBlock blocks[max_width / 8];
-    // Four consecutive pairs span at most 3 * 4 + 2 bytes at dx <= 4.
+    // Eight pairs fit one load at dx <= 2 (7 * 2 + 2 bytes); otherwise
+    // four pairs fit each of two loads at dx <= 4 (3 * 4 + 2 bytes).
     // Clamp each load, not its taps, so even the last read stays in the row.
+    const bool single_load = dx <= 2;
     if (aw >= 16 && bw <= max_width && dx <= 4 && __builtin_cpu_supports("ssse3")) {
         vector_width = bw / 8 * 8;
         for (int col = 0; col < vector_width; col += 8) {
             auto& block = blocks[col / 8];
+            block.start[0] = std::min(x_taps[col].lo, aw - 16);
+            block.start[1] = single_load ? block.start[0] : std::min(x_taps[col + 4].lo, aw - 16);
             for (int k = 0; k < 8; ++k) {
                 const auto& tap = x_taps[col + k];
-                if (k % 4 == 0)
-                    block.start[k / 4] = std::min(tap.lo, aw - 16);
                 block.mask[2 * k] = tap.lo - block.start[k / 4];
                 block.mask[2 * k + 1] = tap.hi - block.start[k / 4];
                 block.weight[k] = tap.w1;
@@ -444,8 +449,12 @@ void resize_plane(const uint8_t* __restrict src, int aw, int ah,
         const uint8_t* s = src + std::size_t(sy) * aw;
         const Tap* xt = x_taps.data();
 #ifdef FURAMI_SSSE3
-        if (vector_width)
-            filter_blocks(s, out, blocks, vector_width / 8);
+        if (vector_width) {
+            if (single_load)
+                filter_blocks<true>(s, out, blocks, vector_width / 8);
+            else
+                filter_blocks<false>(s, out, blocks, vector_width / 8);
+        }
 #endif
         for (int col = vector_width; col < bw; ++col)
             out[col] = static_cast<uint16_t>(s[xt[col].lo] * xt[col].w0 + s[xt[col].hi] * xt[col].w1);
@@ -461,7 +470,6 @@ void resize_plane(const uint8_t* __restrict src, int aw, int ah,
         const uint32_t wy1 = static_cast<uint32_t>(std::lround((coord - y0) * 256.0));
         const uint32_t wy0 = 256 - wy1;
         uint16_t* b0;
-        uint16_t* b1;
         if (y0 == cached0) {
             b0 = row0.data();
         } else if (y0 == cached1) {
@@ -475,9 +483,13 @@ void resize_plane(const uint8_t* __restrict src, int aw, int ah,
             cached0 = y0;
             b0 = row0.data();
         }
-        if (y1 == y0) {
-            b1 = b0;
-        } else if (y1 == cached0) {
+        uint8_t* d = dst + std::size_t(row) * bw;
+        if (wy1 == 0) {
+            copy_scaled_row(b0, d, bw);
+            continue;
+        }
+        uint16_t* b1;
+        if (y1 == cached0) {
             b1 = row0.data();
         } else if (y1 == cached1) {
             b1 = row1.data();
@@ -490,13 +502,7 @@ void resize_plane(const uint8_t* __restrict src, int aw, int ah,
             cached0 = y1;
             b1 = row0.data();
         }
-        uint8_t* d = dst + std::size_t(row) * bw;
-        if (wy1 == 0) {
-            for (int col = 0; col < bw; ++col)
-                d[col] = static_cast<uint8_t>((b0[col] + 128) >> 8);
-        } else {
-            blend_generic(b0, b1, wy0, wy1, d, bw);
-        }
+        blend_generic(b0, b1, wy0, wy1, d, bw);
     }
 }
 

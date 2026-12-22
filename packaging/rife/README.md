@@ -67,11 +67,12 @@ If native reconstruction is unavailable, the helper uses the standard path
 on the same GPU at the selected cap. Neither path changes the original
 frames or output dimensions.
 
-In ×2 profiles 1, 3 and 4, the helper caches the second input's prepared
-GPU tensor for captures of up to 3,686,400 pixels
-(2560×1440). It reuses the tensor only if the next first input matches a
+At ×2, profiles 1–4 (including classic Performance) cache the second
+input's prepared GPU tensor for captures of up to 3,686,400 pixels
+(2560×1440). The helper reuses it only if the next first input matches a
 private copy of all three YUV planes byte for byte. The copy takes at most
-7,372,800 bytes for 4:2:2. Larger inputs still work without this cache.
+7,372,800 bytes for 4:2:2. Warm-up, Legacy, ×4 and larger inputs bypass
+the cache.
 
 These profiles need a build with the matching helper. Do not replace the helper
 in an existing installation. The transport admits even dimensions within
@@ -142,6 +143,18 @@ The launcher sets `FURAMI_RIFE_PROFILE=1` for the helper. Add `--yuv422`
 for 4:2:2 instead of 4:2:0. `--size` sets the input size, not the inference
 cap. `--samples` counts jobs per profile after warm-up. The JSON report
 includes cache hits and the actual reconstruction path.
+
+To check classic Performance against the diagnostic helper's cache and
+upload counters in both formats, run:
+
+```sh
+python3 packaging/rife/test-profile.py --check-cache \
+    "$out/furami-rife-helper-diagnostic" /abs/model VULKAN_UUID
+```
+
+Only exact repeats at ×2 within the pixel limit should hit. The check
+covers the limit, a wider frame below it, a frame just over it, ×4,
+a first input identical to warm-up and one-byte changes in each plane.
 
 - **Timings:** p50, p95 and p99 use nearest rank in microseconds (p95 is
   the 95th smallest of 100 values). Each metric excludes missing values
