@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Furami — Intervalle</title>
+  <defs>
+    <linearGradient id="base" x2=".8" y2="1">
+      <stop stop-color="#303550"/>
+      <stop offset="1" stop-color="#121428"/>
+    </linearGradient>
+    <linearGradient id="image1" x1="0" y1=".75" x2="1" y2=".18">
+      <stop stop-color="#c0ebff"/>
+      <stop offset="1" stop-color="#7da3ff"/>
+    </linearGradient>
+    <linearGradient id="image2" x1=".18" y1="1" x2=".85" y2="0">
+      <stop stop-color="#9281f7"/>
+      <stop offset="1" stop-color="#ceb2ff"/>
+    </linearGradient>
+    <linearGradient id="milieu" x1=".25" y1="1" x2=".8" y2=".1">
+      <stop stop-color="#ff7c7d"/>
+      <stop offset="1" stop-color="#ffc0a1"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="33" fill="url(#base)" stroke="#464968"/>
+  <path fill="url(#image1)" d="M30 50Q30 22 58 22H94Q105 22 103 33Q101 46 86 46H69Q57 46 57 56Q57 80 30 80Z"/>
+  <path fill="url(#image2)" d="M30 80Q30 56 57 56H79Q90 56 88 67Q86 80 71 80H67Q57 80 57 88Q57 106 38 106Q30 106 30 98Z"/>
+  <path fill="url(#milieu)" d="M30 80Q30 56 57 56Q57 80 30 80Z"/>
+</svg>

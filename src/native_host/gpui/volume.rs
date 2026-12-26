@@ -1,40 +1,14 @@
-//! Right-centre Brume volume rail and wheel policy for the GPUI frontend.
-//!
-//! The rail is a 44 px tool at the right window margin, vertically centred,
-//! that grows from the 48 px ribbon extent to 216 logical px while the pointer
-//! hovers it, it owns keyboard focus, or keyboard navigation expanded it. The
-//! gain slider and the independent mute button step by one bounded integer
-//! point, and neither keeps an optimistic local value: every change is
-//! dispatched through `RuntimeCoordinator` and the rail paints only the
-//! published projection.
-//!
-//! Host integration lives in `gpui.rs` and `companion_view.rs`; this module
-//! only owns the presentation state, the render, and the wheel policy.
-//!
-//! - `HostState` carries one [`VolumeState`] (hover, keyboard expansion and the
-//!   single signed wheel accumulator, so the video/empty viewport and the rail
-//!   can never accumulate separately).
-//! - Both window roots may attach `on_scroll`; they call
-//!   [`HostState::volume_wheel`] with the same family-active/visibility fact the
-//!   chrome uses, and rearm chrome activity only when the outcome is not
-//!   [`WheelOutcome::Ignore`].
-//! - The companion calls [`VolumeState::pointer`] beside `ChromeState::pointer`,
-//!   [`VolumeState::keyboard_expand`] when Tab enters the volume tool, and
-//!   [`VolumeState::reset`] whenever the chrome conceals, focus-family ownership
-//!   is lost, or a popup boundary is crossed.
-//! - [`rail`] is rendered inside the companion root (so the volume focus handles
-//!   are contained by that root) only while the chrome is painted, the popup is
-//!   closed and the session is not the qualification video. The parent adds the
-//!   slider/mute [`FocusHandle`]s to its traversal between the ribbon and the
-//!   bottom tool.
+//! Horizontal volume strip. Drag, keys and wheel share the same bounded
+//! runtime commands; the strip only paints the published gain and mute state.
+//! The companion resets gestures on concealment, family loss and popup changes.
 
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AccessibleAction, App, Bounds, ClickEvent, DispatchPhase, Div, FocusHandle, HoverListenerMode,
-    Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Orientation, Pixels, Point,
-    Role, ScrollDelta, ScrollEvent, SharedString, Size, Stateful, TouchPhase, TransformationMatrix,
-    Window, canvas, div, prelude::*, px,
+    AccessibleAction, App, Bounds, ClickEvent, DispatchPhase, Div, FocusHandle, Hsla, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Orientation, Pixels, Point, Role, ScrollDelta,
+    ScrollEvent, SharedString, Stateful, TouchPhase, TransformationMatrix, Window, canvas, div,
+    prelude::*, px,
 };
 
 use crate::app::ports::SubmitStatus;
@@ -54,16 +28,9 @@ const SLIDER_LABEL: &str = "Playback volume";
 const MUTE_LABEL: &str = "Mute";
 const UNMUTE_LABEL: &str = "Unmute";
 
-/// Collapsed rail extent (the ribbon height).
-const RAIL_COLLAPSED: f32 = brume::RIBBON_HEIGHT;
-/// Expanded rail extent.
-const RAIL_EXPANDED: f32 = 216.0;
-/// Slider extent inside the rail: 8 px narrower than the rail, 140 px tall.
-const SLIDER_WIDTH: f32 = brume::VOLUME_WIDTH - 8.0;
-const SLIDER_HEIGHT: f32 = 140.0;
-/// Handle and undragged track widths.
-const HANDLE: f32 = 18.0;
-const TRACK_WIDTH: f32 = 6.0;
+const SLIDER_HEIGHT: f32 = 30.;
+const HANDLE: f32 = 14.;
+const TRACK_WIDTH: f32 = 4.;
 
 /// Bounds of the projected gain range.
 const MIN_VOLUME: i32 = 0;
@@ -104,64 +71,29 @@ pub(super) enum WheelOutcome {
     Set(i32),
 }
 
-/// Rail interaction state. `hovered` only changes the painted extent and is
-/// never treated as activity: a stationary pointer must still let the chrome
-/// fade. `keyboard_expanded` survives until real pointer activity clears
-/// keyboard navigation mode.
+/// Shared across frames so a redraw never interrupts a slider drag.
 #[derive(Debug, Default)]
 pub(super) struct VolumeState {
-    hovered: bool,
-    keyboard_expanded: bool,
     slider_pressed: Rc<Cell<bool>>,
     wheel: WheelAccumulator,
 }
 
 impl VolumeState {
-    /// Whether the rail paints the 216 px extent.
-    pub(super) fn expanded(&self, focused: bool) -> bool {
-        self.hovered || focused || self.keyboard_expanded || self.slider_pressed.get()
-    }
-
-    /// Record a hover transition. Returns whether the extent changed, so the
-    /// caller can avoid a needless repaint.
-    pub(super) fn hover(&mut self, hovered: bool) -> bool {
-        if self.hovered == hovered {
-            return false;
-        }
-        self.hovered = hovered;
-        true
-    }
-
-    /// Tab entered the volume tool: keep it expanded while keyboard navigation
-    /// continues.
-    pub(super) fn keyboard_expand(&mut self) {
-        self.keyboard_expanded = true;
-    }
-
-    /// Real pointer motion ended keyboard navigation mode. Hover is owned by the
-    /// rail's own hover listener and is not touched here.
-    pub(super) fn pointer(&mut self) {
-        self.keyboard_expanded = false;
-    }
-
     /// Event handlers from successive frames share the same physical drag.
     pub(super) fn drag_handle(&self) -> Rc<Cell<bool>> {
         Rc::clone(&self.slider_pressed)
     }
 
-    pub(super) fn cancel_drag(&self) {
-        self.slider_pressed.set(false);
+    /// Return whether releasing the drag can hide a revealed track.
+    pub(super) fn cancel_drag(&self) -> bool {
+        self.slider_pressed.replace(false)
     }
 
     pub(super) fn reset_wheel(&mut self) {
         self.wheel.reset();
     }
 
-    /// Concealment or focus-family loss: no rail is on screen, so nothing may
-    /// stay expanded and no sub-notch remainder may survive the boundary.
     pub(super) fn reset(&mut self) {
-        self.hovered = false;
-        self.keyboard_expanded = false;
         self.cancel_drag();
         self.reset_wheel();
     }
@@ -244,7 +176,8 @@ impl HostState {
     /// for viewport input. Only consumed input re-arms chrome activity.
     pub(super) fn volume_wheel(&mut self, event: &ScrollEvent, companion: bool) -> WheelOutcome {
         let snapshot = self.view.snapshot.as_deref();
-        let eligible = self.wheel_family_viewable(companion);
+        let eligible =
+            (companion || self.chrome.popup().is_none()) && self.wheel_family_viewable(companion);
         let volume = snapshot.map_or(MIN_VOLUME, |snapshot| snapshot.live.volume_percent);
         let outcome = self.volume.wheel.apply(event, eligible, volume);
         if let WheelOutcome::Set(percent) = outcome {
@@ -255,7 +188,7 @@ impl HostState {
 
     pub(super) fn volume_pointer_available(&self) -> bool {
         self.accepts_input()
-            && self.chrome.popup().is_none()
+            && self.chrome.bar_available()
             && self.view.close_dialog.is_empty()
             && self
                 .view
@@ -268,7 +201,7 @@ impl HostState {
     /// projection. This is the only place the rail touches persisted state; the
     /// slider never paints a value the runtime did not publish.
     pub(super) fn apply_volume(&mut self, intent: VolumeIntent) -> bool {
-        if !self.accepts_input() || self.chrome.popup().is_some() {
+        if !self.volume_pointer_available() || self.decision_view().identity().is_some() {
             return false;
         }
         let Some(snapshot) = self.view.snapshot.as_deref() else {
@@ -298,10 +231,11 @@ impl HostState {
 
 /// Everything one rail frame needs from the projection and the companion.
 pub(super) struct Rail {
-    /// Companion viewport in logical px; the rail is vertically centred in it.
-    pub(super) viewport: Size<Pixels>,
-    /// Hover/focus/keyboard expansion, from [`VolumeState::expanded`].
-    pub(super) expanded: bool,
+    pub(super) width: f32,
+    pub(super) button: f32,
+    pub(super) gap: f32,
+    pub(super) show_percent: bool,
+    pub(super) show_track: bool,
     /// Published `can_set_gain`: both controls become visible-but-disabled.
     pub(super) enabled: bool,
     /// Slider holds keyboard-visible focus (`Control.visualFocus`).
@@ -310,99 +244,83 @@ pub(super) struct Rail {
     pub(super) muted: bool,
 }
 
-/// A rail hover transition, called with the new hovered fact.
-pub(super) type Hover = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-
-/// Paint the right-centre rail and wire its pointer, keyboard and accessibility
-/// actions. The caller must only invoke this while the companion is painted with
-/// no open popup and outside the qualification video, and must place it inside
-/// the companion root that tracks the view's root focus handle.
+/// Keep gain visible but inert while another surface owns input.
 pub(super) fn rail(
     rail: Rail,
     slider_focus: &FocusHandle,
     mute_focus: &FocusHandle,
     regions: &HitRegions,
     pressed: Rc<Cell<bool>>,
-    hover: Hover,
+
     dispatch: Dispatch,
 ) -> Stateful<Div> {
-    let height = if rail.expanded {
-        RAIL_EXPANDED
-    } else {
-        RAIL_COLLAPSED
-    };
-    let top = ((f32::from(rail.viewport.height) - height) / 2.0).max(0.0);
-
     div()
         .id("volume-rail")
-        .absolute()
-        .right(px(brume::WINDOW_MARGIN))
-        .top(px(top))
-        .w(px(brume::VOLUME_WIDTH))
-        .h(px(height))
+        .h_full()
+        .relative()
         .flex()
-        .flex_col()
+        .flex_shrink_0()
         .items_center()
-        .justify_center()
-        .gap(px(brume::GAP_SMALL))
-        .on_hover(move |hovered, window, cx| hover(*hovered, window, cx))
-        // Hover is the physical pointer position: keyboard modality must not
-        // collapse a rail the pointer still covers.
-        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-        .when(rail.expanded, |element| {
-            element.child(slider(
-                rail.volume_percent,
-                rail.enabled,
-                rail.visual_focus,
-                slider_focus,
-                pressed,
-                dispatch.clone(),
-            ))
+        .gap(px(rail.gap))
+        .child(mute_button(
+            rail.muted,
+            rail.enabled,
+            rail.button,
+            mute_focus,
+            dispatch.clone(),
+        ))
+        .child(slider(&rail, slider_focus, pressed, dispatch))
+        .when(rail.show_percent, |strip| {
+            strip.child(
+                div()
+                    .w(px(42.))
+                    .text_center()
+                    .text_color(brume::SECONDARY)
+                    .child(format!("{}%", rail.volume_percent)),
+            )
         })
-        .child(mute_button(rail.muted, rail.enabled, mute_focus, dispatch))
         .child(hit_area(regions))
 }
 
-/// Vertical gain slider: 36 x 140 track, filled below the 18 px handle, painted
-/// only from the published percentage. Pressing jumps to the pressed position
-/// and dragging follows it, both dispatching bounded integer steps.
+/// The thumb and fill follow the published value. Pointer positions are
+/// mapped on the measured track, not a nominal width or device pixels.
 fn slider(
-    percent: i32,
-    enabled: bool,
-    visual_focus: bool,
+    rail: &Rail,
     focus: &FocusHandle,
     pressed: Rc<Cell<bool>>,
     dispatch: Dispatch,
 ) -> impl IntoElement {
-    let percent = percent.clamp(MIN_VOLUME, MAX_VOLUME);
+    let Rail {
+        enabled,
+        visual_focus,
+        width,
+        ..
+    } = *rail;
+    let percent = rail.volume_percent.clamp(MIN_VOLUME, MAX_VOLUME);
     let value = percent as f32 / 100.0;
     let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
 
-    let track_left = (SLIDER_WIDTH - TRACK_WIDTH) / 2.0;
-    let track = div()
-        .absolute()
-        .left(px(track_left))
-        .top_0()
-        .w(px(TRACK_WIDTH))
-        .h(px(SLIDER_HEIGHT))
-        .rounded(px(3.0))
-        .bg(brume::TRACK);
-    let fill = div()
-        .absolute()
-        .left(px(track_left))
-        .top(px((1.0 - value) * SLIDER_HEIGHT))
-        .w(px(TRACK_WIDTH))
-        .h(px(value * SLIDER_HEIGHT))
-        .rounded(px(3.0))
-        .bg(if enabled {
-            brume::TRACK_FILL
-        } else {
-            brume::DISABLED_TEXT
-        });
+    let track = || {
+        div()
+            .absolute()
+            .left_0()
+            .top(px((SLIDER_HEIGHT - TRACK_WIDTH) / 2.))
+            .h(px(TRACK_WIDTH))
+            .rounded_full()
+    };
+    let fill = track().w(px(value * width)).bg(if enabled {
+        brume::TRACK_FILL
+    } else {
+        brume::DISABLED_TEXT
+    });
+    let track = track()
+        .debug_selector(|| "volume-track".to_owned())
+        .w(px(width))
+        .bg(brume::SURFACE2);
     let handle = div()
         .absolute()
-        .left(px((SLIDER_WIDTH - HANDLE) / 2.0))
-        .top(px((1.0 - value) * (SLIDER_HEIGHT - HANDLE)))
+        .top(px((SLIDER_HEIGHT - HANDLE) / 2.))
+        .left(px(value * (width - HANDLE)))
         .size(px(HANDLE))
         .rounded_full()
         .bg(if enabled {
@@ -418,11 +336,13 @@ fn slider(
         .id(SLIDER_ID)
         .accessibility_id(SLIDER_ID)
         .relative()
-        .w(px(SLIDER_WIDTH))
+        .debug_selector(|| SLIDER_ID.to_owned())
+        .flex_shrink_0()
+        .w(px(width))
         .h(px(SLIDER_HEIGHT))
         .role(Role::Slider)
         .aria_label(SLIDER_LABEL)
-        .aria_orientation(Orientation::Vertical)
+        .aria_orientation(Orientation::Horizontal)
         .aria_min_numeric_value(f64::from(MIN_VOLUME))
         .aria_max_numeric_value(f64::from(MAX_VOLUME))
         .aria_numeric_value_step(1.0)
@@ -473,11 +393,9 @@ fn slider(
                 if event.keystroke.modifiers.modified() {
                     return;
                 }
-                // Vertical orientation: only Up/Down move the handle, one
-                // point per press. Keys repeat.
                 let step = match event.keystroke.key.as_str() {
-                    "up" => 1,
-                    "down" => -1,
+                    "right" | "up" => 1,
+                    "left" | "down" => -1,
                     _ => return,
                 };
                 let target = (percent + step).clamp(MIN_VOLUME, MAX_VOLUME);
@@ -491,11 +409,14 @@ fn slider(
                 }
             }
         };
-        element = element
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, press)
-            .on_key_down(keys)
-            .child(measure_slider(bounds, drag));
+        // Keep the focus node and accessibility actions mounted, but never
+        // change gain from a click on an invisible track.
+        element = element.on_key_down(keys).when(rail.show_track, |element| {
+            element
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, press)
+                .child(measure_slider(bounds, drag))
+        });
         let increment = {
             let dispatch = dispatch.clone();
             move |_: Option<&gpui::accesskit::ActionData>, window: &mut Window, cx: &mut App| {
@@ -529,18 +450,28 @@ fn slider(
             .on_a11y_action(AccessibleAction::Decrement, decrement);
     }
 
-    element.child(track).child(fill).child(handle)
+    element.when(rail.show_track, |element| {
+        element.child(track).child(fill).child(handle)
+    })
 }
 
-/// Independent mute toggle: 44 x 48 rounded control filling the tool width,
-/// with the 20 px Tabler glyph.
+fn mute_label(muted: bool) -> &'static str {
+    if muted { UNMUTE_LABEL } else { MUTE_LABEL }
+}
+
+pub(super) fn hint(muted: bool, percent: i32) -> SharedString {
+    format!("{} · {SLIDER_LABEL}: {percent}%", mute_label(muted)).into()
+}
+
+/// Independent mute toggle.
 fn mute_button(
     muted: bool,
     enabled: bool,
+    button: f32,
     focus: &FocusHandle,
     dispatch: Dispatch,
 ) -> Stateful<Div> {
-    let label = if muted { UNMUTE_LABEL } else { MUTE_LABEL };
+    let label = mute_label(muted);
     let icon = brume::icon(if muted { "volume-off" } else { "volume" });
     let tint = if enabled {
         brume::SECONDARY
@@ -553,8 +484,8 @@ fn mute_button(
         .id(MUTE_ID)
         .accessibility_id(MUTE_ID)
         .relative()
-        .w(px(brume::VOLUME_WIDTH))
-        .h(px(brume::RIBBON_HEIGHT))
+        .debug_selector(|| MUTE_ID.to_owned())
+        .size(px(button))
         .flex()
         .items_center()
         .justify_center()
@@ -617,7 +548,7 @@ fn mute_button(
 }
 
 /// One bundled SVG glyph painted at its stable asset path. Tint is secondary at
-/// rest, foreground while the pointer is over the 44 x 48 affordance (not
+/// rest, foreground while the pointer is over the whole button (not
 /// merely the 20 px glyph), and disabled text when the gain is not settable.
 fn glyph(
     icon: brume::Icon,
@@ -649,9 +580,7 @@ fn glyph(
     .size(px(size))
 }
 
-/// Mandatory rail input hole over the whole tool extent. The column is
-/// transparent, but presses and hover inside it still belong to the volume
-/// surface rather than the video child.
+/// The strip owns input over the full track and its gaps.
 fn hit_area(regions: &HitRegions) -> impl IntoElement {
     let regions = regions.clone();
     canvas(move |bounds, _, _| regions.record(bounds), |_, _, _, _| {})
@@ -686,11 +615,8 @@ fn measure_slider(
     .inset_0()
 }
 
-/// Map a window position to the bounded integer percentage: the vertical
-/// visual position is inverted and the result rounds to whole points.
 fn value_at(bounds: &Bounds<Pixels>, position: Point<Pixels>) -> i32 {
-    let y = f32::from(position.y - bounds.origin.y).clamp(0.0, SLIDER_HEIGHT);
-    let visual = 1.0 - y / SLIDER_HEIGHT;
+    let visual = f32::from(position.x - bounds.origin.x) / f32::from(bounds.size.width).max(1.);
     (visual * 100.0)
         .round()
         .clamp(MIN_VOLUME as f32, MAX_VOLUME as f32) as i32
@@ -903,39 +829,40 @@ mod tests {
     }
 
     #[test]
-    fn gpui_host_volume_state_expands_on_hover_focus_and_keyboard() {
+    fn gpui_host_volume_reset_clears_drag_and_partial_wheel_input() {
         let mut volume = VolumeState::default();
-        assert!(!volume.expanded(false));
-        assert!(volume.hover(true));
-        assert!(!volume.hover(true));
-        assert!(volume.expanded(false));
-        assert!(volume.expanded(true));
-        volume.pointer();
-        assert!(volume.hovered);
-        volume.hover(false);
-        assert!(volume.expanded(true));
-        volume.keyboard_expand();
-        assert!(volume.expanded(false));
-        volume.pointer();
-        assert!(!volume.expanded(false));
+        volume.drag_handle().set(true);
+        assert_eq!(
+            volume.wheel.apply(&lines(0., 1.), true, 50),
+            WheelOutcome::Consumed
+        );
         volume.reset();
-        // reset() is for concealment/family loss; the caller no longer renders
-        // a rail, so only the stored state (not a hypothetical focused=true
-        // the caller would never pass) is observable here.
-        assert!(!volume.expanded(false));
+        assert!(!volume.drag_handle().get());
+        assert_eq!(
+            volume.wheel.apply(&lines(0., 2.), true, 50),
+            WheelOutcome::Consumed
+        );
     }
 
     #[test]
-    fn gpui_host_volume_slider_maps_vertical_position_to_integer_percent() {
-        let bounds = Bounds {
-            origin: point(px(10.), px(20.)),
-            size: size(px(SLIDER_WIDTH), px(SLIDER_HEIGHT)),
-        };
-        assert_eq!(value_at(&bounds, point(px(28.), px(20.))), 100);
-        assert_eq!(value_at(&bounds, point(px(28.), px(90.))), 50);
-        assert_eq!(value_at(&bounds, point(px(28.), px(160.))), 0);
-        // Out-of-bounds drags clamp instead of escaping the range.
-        assert_eq!(value_at(&bounds, point(px(28.), px(-100.))), 100);
-        assert_eq!(value_at(&bounds, point(px(28.), px(400.))), 0);
+    fn gpui_host_volume_slider_maps_horizontal_position_to_integer_percent() {
+        for width in [44., 70., 152.] {
+            let bounds = Bounds {
+                origin: point(px(10.), px(20.)),
+                size: size(px(width), px(30.)),
+            };
+            for (offset, expected) in [
+                (-50., 0),
+                (0., 0),
+                (width / 2., 50),
+                (width, 100),
+                (width + 50., 100),
+            ] {
+                assert_eq!(
+                    value_at(&bounds, point(px(10. + offset), px(40.))),
+                    expected
+                );
+            }
+        }
     }
 }

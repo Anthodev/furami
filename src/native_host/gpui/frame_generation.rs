@@ -1,6 +1,6 @@
-//! Frame-generation settings page for the GPUI frontend.
+//! Frame Generation section of the Capture tab.
 //!
-//! "Frame generation 2×" requests the experimental RIFE 4.6 multiplier.
+//! "Enable 2×" requests the experimental RIFE 4.6 multiplier.
 //! "Performance mode" and "Upscaling" are independent per-source options.
 //! All switches dispatch the rendered state and probe tokens and paint
 //! only the runtime's projection, never an optimistic local value.
@@ -16,11 +16,7 @@
 //! [`focus_targets`]; the parent owns the header, the popup shell and
 //! section navigation.
 
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::{
     App, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Role, ScrollHandle, Stateful,
@@ -43,8 +39,8 @@ use super::{
     chrome::Popup,
     companion_view::CompanionView,
     controls::{self, Activate, Activation, HitRegions},
-    device_settings::{self, LabelVariant},
-    settings_menu::{choice_overlay::ChoiceOverlay, leaf_caption, leaf_card},
+    device_settings::{self, DeviceSettings, Disclosure, LabelVariant, OpenChoice, Page},
+    settings_menu::{choice_overlay::ChoiceOverlay, leaf_caption, leaf_card, section_divider},
     top_chrome::{self, FocusTarget, apply_reveal},
 };
 
@@ -67,22 +63,21 @@ const INSTALL_STATUS_ID: &str = "frameGenerationInstallStatus";
 /// toggle.
 pub(super) const SWITCH_LABEL: &str = "Frame generation 2×";
 const GPU_LABEL: &str = "Vulkan GPU";
-const GPU_PREFIX: &str = "GPU: ";
+
 const PROBING_NOTE: &str = "Detecting GPUs…";
 const RECONFIGURING_NOTE: &str = "Frame generation is being reconfigured…";
 const NOTE: &str = "2× may add video latency; audio is unchanged.";
 const PERFORMANCE_LABEL: &str = "Performance mode";
 const UPSCALING_LABEL: &str = "Upscaling";
-const UPSCALING_NOTE: &str =
-    "Uses the original frames to help preserve detail in generated frames.";
-const PERFORMANCE_WARNING: &str = "On lower-end PCs, we strongly recommend 1280×720 capture at 30 fps \
-                                   for 720p output at 60 fps. Higher settings may cause stutter or turn off 2×.";
+const UPSCALING_NOTE: &str = "Preserve detail in generated frames.";
+const PERFORMANCE_WARNING: &str =
+    "If 2× stutters or turns off, try a lower input resolution or framerate.";
 
 // Direct children of the page's scroll viewport, in paint order. The GPU
 // choices are painted separately and have their own scroll handle.
-const HEADER_ITEM: usize = 0;
+// Video Input is the first child, followed by the mode and its status.
 const MODE_ITEM: usize = 1;
-const PERFORMANCE_ITEM: usize = 2;
+const PERFORMANCE_ITEM: usize = 3;
 // Each note is a separate item, so revealing a switch on a short
 // viewport never scrolls it out of view, even with a warning.
 const UPSCALING_ITEM: usize = PERFORMANCE_ITEM + 2;
@@ -121,7 +116,7 @@ enum Intent {
 /// Page state owned by the companion. The GPU selector has one page-local
 /// disclosure; no switch has page-local state.
 pub(super) struct FrameGenerationPage {
-    gpu_open: Rc<Cell<bool>>,
+    gpu_open: OpenChoice,
     mode_toggle: FocusHandle,
     performance_toggle: FocusHandle,
     upscaling_toggle: FocusHandle,
@@ -133,22 +128,18 @@ pub(super) struct FrameGenerationPage {
 }
 
 impl FrameGenerationPage {
-    pub(super) fn new(cx: &mut Context<CompanionView>) -> Self {
+    pub(super) fn new(cx: &mut Context<CompanionView>, devices: &DeviceSettings) -> Self {
         Self {
-            gpu_open: Rc::default(),
+            gpu_open: Rc::clone(&devices.open),
             mode_toggle: cx.focus_handle(),
             performance_toggle: cx.focus_handle(),
             upscaling_toggle: cx.focus_handle(),
             gpu_selector: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            scroll: devices.page_scroll(Page::Capture).clone(),
             gpu_scroll: ScrollHandle::new(),
             install: cx.focus_handle(),
             rows: RefCell::default(),
         }
-    }
-
-    pub(super) fn back_target(&self, handle: &FocusHandle) -> FocusTarget {
-        FocusTarget::scroll_item(handle, &self.scroll, HEADER_ITEM)
     }
 
     fn gpu_trigger_target(&self) -> FocusTarget {
@@ -160,19 +151,22 @@ impl FrameGenerationPage {
     }
 
     fn is_open(&self) -> bool {
-        self.gpu_open.get()
+        self.gpu_open.get() == Some(Disclosure::Gpu)
     }
 
     pub(super) fn take_choice_focus(&self) -> Option<FocusTarget> {
-        self.gpu_open
-            .replace(false)
-            .then(|| self.gpu_trigger_target())
+        self.is_open().then(|| {
+            self.close_choice();
+            self.gpu_trigger_target()
+        })
     }
 
     /// Collapse the GPU list. The parent calls this when the popup closes or
     /// its identity is replaced, and when another section paints.
     pub(super) fn close_choice(&self) {
-        self.gpu_open.set(false);
+        if self.is_open() {
+            self.gpu_open.set(None);
+        }
     }
 }
 
@@ -202,17 +196,17 @@ fn status_lines(generation: &FrameGeneration) -> Vec<String> {
     lines
 }
 
-/// The GPU of the requested mode, when the probe named exactly one card.
-fn gpu_line(generation: &FrameGeneration) -> Option<String> {
+/// The probe names the available GPU on the 2× row, even while Off.
+fn single_gpu(generation: &FrameGeneration) -> Option<&str> {
     if generation.gpu_selector.is_some() {
         return None;
     }
     generation
         .rows
         .iter()
-        .find(|row| row.mode == generation.requested)
+        .find(|row| row.mode == FrameGenerationMode::Twice)
         .and_then(|row| row.gpu_name.as_deref())
-        .map(|name| format!("{GPU_PREFIX}{name}"))
+        .filter(|name| !name.is_empty())
 }
 
 fn gpu_caption(selector: &FrameGenerationGpuSelector, candidate: &FrameGenerationGpu) -> String {
@@ -464,7 +458,7 @@ fn intent_activation(
     host: Rc<RefCell<HostState>>,
     view: WeakEntity<CompanionView>,
     popup: Popup,
-    open: Rc<Cell<bool>>,
+    open: OpenChoice,
     trigger: FocusTarget,
     intent: Intent,
 ) -> Activate {
@@ -475,7 +469,7 @@ fn intent_activation(
         if !dispatched {
             return;
         }
-        open.set(false);
+        open.set(None);
         trigger.handle.focus(window, cx);
         apply_reveal(&trigger);
         let _ = view.update(cx, |_, cx| cx.notify());
@@ -489,6 +483,7 @@ fn switch_activation(
     view: WeakEntity<CompanionView>,
     popup: Popup,
     intent: Intent,
+    scroll: ScrollHandle,
 ) -> Activate {
     Rc::new(move |_source, _window, cx| {
         let dispatched = host
@@ -496,6 +491,17 @@ fn switch_activation(
             .frame_generation_dispatch(Some(popup), &intent);
         if !dispatched {
             return;
+        }
+        if matches!(
+            intent,
+            Intent::SetPerformance {
+                performance: true,
+                ..
+            }
+        ) && scroll.bounds().size.height >= px(180.)
+        {
+            // The warning is added below the already focused switch on this repaint.
+            scroll.scroll_to_item(PERFORMANCE_ITEM + 1);
         }
         let _ = view.update(cx, |_, cx| cx.notify());
     })
@@ -531,7 +537,7 @@ fn gpu_trigger_activation(
     host: Rc<RefCell<HostState>>,
     view: WeakEntity<CompanionView>,
     popup: Popup,
-    open: Rc<Cell<bool>>,
+    open: OpenChoice,
 ) -> Activate {
     Rc::new(move |_source, _window, cx| {
         let state = host.borrow();
@@ -539,7 +545,7 @@ fn gpu_trigger_activation(
             return;
         }
         drop(state);
-        open.set(!open.get());
+        open.set((open.get() != Some(Disclosure::Gpu)).then_some(Disclosure::Gpu));
         let _ = view.update(cx, |_, cx| cx.notify());
     })
 }
@@ -686,14 +692,12 @@ fn paint_gpu_selector(
             "frameGenerationGpuChoices",
             &page.gpu_scroll,
             options,
-            move || open.set(false),
+            move || open.set(None),
         )
     });
     leaf_card()
         .flex_shrink_0()
-        .p(px(brume::MENU_CARD_PAD_Y))
-        .mt(px(brume::MENU_GROUP_GAP))
-        .child(leaf_caption("VULKAN GPU").px(px(3.)))
+        .py(px(8.))
         .child(trigger)
         .when(selector.requires_off, |body| {
             body.child(
@@ -704,50 +708,81 @@ fn paint_gpu_selector(
         })
 }
 
-fn paint_status(generation: &FrameGeneration) -> Stateful<Div> {
-    let metric = |label, value, effective| {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(0.))
-            .child(leaf_caption(label))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .line_height(px(17.))
-                    .font_weight(brume::FONT_WEIGHT_STRONG)
-                    .text_color(brume::FOREGROUND)
-                    .when(effective, |value| {
-                        value.debug_selector(|| "frameGenerationEffectiveValue".to_owned())
-                    })
-                    .child(value),
-            )
-    };
+fn status_message(generation: &FrameGeneration) -> Option<String> {
+    use crate::media::frame_generation::FrameGenerationUnavailable as Reason;
+    let requested = generation.requested == FrameGenerationMode::Twice;
+    match generation.status {
+        FrameGenerationStatus::Off if !requested => None,
+        FrameGenerationStatus::Off => Some("2× requested · Not active".into()),
+        FrameGenerationStatus::Unavailable(reason) => {
+            let remedy = match reason {
+                Reason::AmbiguousGpu | Reason::SelectedGpuMissing
+                    if generation.gpu_selector.is_some() =>
+                {
+                    " Choose a Vulkan GPU."
+                }
+                Reason::Overload => " Try Performance mode or a lower resolution.",
+                Reason::IncompatibleCapture => " Choose a different capture mode.",
+                Reason::InvalidInstall if install_intent(generation).is_some() => {
+                    " Reinstall RIFE 4.6."
+                }
+                _ if requested && row_enabled(generation, FrameGenerationMode::Off) => {
+                    " Turn off 2× to clear the request."
+                }
+                _ => "",
+            };
+            Some(format!("{}.{remedy}", reason.label()))
+        }
+        status => Some(status.label().to_owned()),
+    }
+}
 
-    div()
+fn paint_status(generation: &FrameGeneration, switch: &ModeSwitch) -> Stateful<Div> {
+    let message = status_message(generation);
+    let status = generation.status;
+    let mut body = div()
         .id(FRAME_GENERATION_STATUS_ID)
         .accessibility_id(FRAME_GENERATION_STATUS_ID)
         .debug_selector(|| FRAME_GENERATION_STATUS_ID.to_owned())
         .role(Role::Label)
         .aria_label(status_lines(generation).join("\n"))
         .w_full()
+        .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(px(2.))
-        .border_t_1()
-        .border_color(brume::DIVIDER)
-        .pt(px(4.))
-        .child(
-            div()
-                .flex()
-                .gap(px(10.))
-                .child(metric("Requested", generation.requested.label(), false))
-                .child(metric("Effective", generation.status.label(), true)),
-        )
-        .when_some(generation.status.reason(), |status, reason| {
-            status.child(device_settings::label(reason.label(), LabelVariant::Note))
-        })
+        .px(px(4.))
+        .gap(px(3.));
+    if let Some(message) = message {
+        let color = match status {
+            FrameGenerationStatus::Generating => brume::PLAYBACK_ACTIVE,
+            FrameGenerationStatus::Unavailable(_) => brume::PLAYBACK_PAUSED,
+            _ => brume::SECONDARY,
+        };
+        body = body.child(
+            device_settings::label(&message, LabelVariant::Note)
+                .debug_selector(|| "frameGenerationEffectiveValue".to_owned())
+                .text_color(color),
+        );
+    }
+    if generation.probing {
+        body = body.child(
+            device_settings::label(PROBING_NOTE, LabelVariant::Note)
+                .id(FRAME_GENERATION_PROBING_ID),
+        );
+    }
+    if let Some(reason) = switch.reason.as_deref()
+        && Some(reason) != status.reason().map(|r| r.label())
+        && reason != PROBING_NOTE
+        && Some(reason) != install_status(&generation.install)
+    {
+        body = body.child(
+            device_settings::label(reason, LabelVariant::Note).id(format!(
+                "{FRAME_GENERATION_TOGGLE_ID}_reason_{}",
+                row_key(switch.target)
+            )),
+        );
+    }
+    body
 }
 
 /// Brume switch: pill track with a sliding knob, sentence-case label and a
@@ -783,15 +818,10 @@ fn mode_switch_control(
         .flex()
         .items_center()
         .gap(px(brume::MENU_ITEM_GAP))
-        .px(px(brume::MENU_ROW_INSET))
-        .border_2()
-        .border_color(brume::DIVIDER)
-        .rounded(px(brume::RADIUS_CONTROL))
-        .bg(if enabled {
-            brume::CONTROL
-        } else {
-            brume::DISABLED_FILL
-        })
+        .px(px(4.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .rounded(px(7.))
         .role(Role::Switch)
         .aria_label(accessible.to_owned())
         .aria_toggled(if checked {
@@ -804,9 +834,8 @@ fn mode_switch_control(
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .text_size(px(15.))
+                .text_size(px(14.))
                 .line_height(px(19.))
-                .font_weight(brume::FONT_WEIGHT_STRONG)
                 .text_color(label_color)
                 .child(label),
         )
@@ -832,7 +861,7 @@ fn mode_switch_control(
     row.debug_selector(|| id.to_owned())
 }
 
-/// Append the page directly to its scroll viewport, after the parent's header.
+/// Append direct scroll items after Video Input.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint(
     page: &FrameGenerationPage,
@@ -844,9 +873,6 @@ pub(super) fn paint(
     choices: &ChoiceOverlay,
     viewport: Stateful<Div>,
 ) -> Stateful<Div> {
-    let viewport = viewport
-        .debug_selector(|| "frameGenerationViewport".to_owned())
-        .track_scroll(&page.scroll);
     let weak = cx.weak_entity();
     let state = host.borrow();
     let Some(snapshot) = state.view.snapshot.as_deref() else {
@@ -875,10 +901,18 @@ pub(super) fn paint(
         || SWITCH_LABEL.to_owned(),
         |reason| format!("{SWITCH_LABEL}, {reason}"),
     );
-    let activate = |intent| switch_activation(Rc::clone(host), weak.clone(), popup, intent);
+    let activate = |intent| {
+        switch_activation(
+            Rc::clone(host),
+            weak.clone(),
+            popup,
+            intent,
+            page.scroll.clone(),
+        )
+    };
     let switch_control = mode_switch_control(
         FRAME_GENERATION_TOGGLE_ID,
-        SWITCH_LABEL,
+        "Enable 2×",
         &accessible,
         switch.checked,
         window,
@@ -886,11 +920,7 @@ pub(super) fn paint(
         regions,
         switch_intent(generation, &switch).map(activate),
     );
-    let profile = if generation.performance {
-        "Performance: favors speed over detail in generated frames."
-    } else {
-        "Normal: favors detail in generated frames."
-    };
+    let profile = "Favor speed over detail.";
     let performance = mode_switch_control(
         PERFORMANCE_ID,
         PERFORMANCE_LABEL,
@@ -908,7 +938,7 @@ pub(super) fn paint(
         }),
     )
     .flex_shrink_0()
-    .mt(px(brume::MENU_GROUP_GAP));
+    .mt(px(6.));
     let upscaling = mode_switch_control(
         UPSCALING_ID,
         UPSCALING_LABEL,
@@ -926,7 +956,7 @@ pub(super) fn paint(
         }),
     )
     .flex_shrink_0()
-    .mt(px(brume::MENU_GROUP_GAP));
+    .mt(px(6.));
 
     let install = install_intent(generation).map(|intent| {
         let host = Rc::clone(host);
@@ -948,64 +978,38 @@ pub(super) fn paint(
     // Keep requested/effective state and its explanations with the switch.
     // GPU and installation remain separate scroll items so focus can reveal
     // them on a short window without moving the choice layer into the page.
-    let diagnostic = install_status(&generation.install);
+    let diagnostic = install_status(&generation.install)
+        .filter(|_| !matches!(generation.install, RifeInstall::Installed));
     let diagnostic_line = |text| {
         device_settings::label(text, LabelVariant::Note)
             .id(INSTALL_STATUS_ID)
             .w_full()
     };
-    let mode = leaf_card()
-        .gap(px(brume::GAP_SMALL))
-        .p(px(0.))
-        .pb(px(brume::MENU_CARD_PAD_Y))
+
+    let mode = section_divider()
+        .pb(px(0.))
         .flex_shrink_0()
-        .child(switch_control)
         .child(
-            div()
-                .px(px(brume::MENU_ROW_INSET))
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(paint_status(generation))
-                .when_some(switch.reason.as_deref(), |body, reason| {
-                    body.child(
-                        device_settings::label(reason, LabelVariant::Note)
-                            .id(format!(
-                                "{FRAME_GENERATION_TOGGLE_ID}_reason_{}",
-                                row_key(switch.target)
-                            ))
-                            .w_full(),
-                    )
-                })
-                .when(generation.probing, |body| {
-                    body.child(
-                        device_settings::label(PROBING_NOTE, LabelVariant::Note)
-                            .id(FRAME_GENERATION_PROBING_ID),
-                    )
-                })
-                .when_some(gpu_line(generation), |body, text| {
-                    body.child(
-                        device_settings::label(&text, LabelVariant::Note)
-                            .id(FRAME_GENERATION_GPU_ID),
-                    )
-                })
-                .children(
-                    diagnostic
-                        .filter(|_| install.is_none())
-                        .map(diagnostic_line),
-                )
-                .child(
-                    device_settings::label(NOTE, LabelVariant::Note)
-                        .id(FRAME_GENERATION_NOTE_ID)
-                        .debug_selector(|| FRAME_GENERATION_NOTE_ID.to_owned()),
-                ),
-        );
+            leaf_caption("Frame Generation")
+                .id("frameGenerationHeading")
+                .role(Role::Heading)
+                .debug_selector(|| "frameGenerationHeading".to_owned()),
+        )
+        .child(switch_control);
+    let status = paint_status(generation, &switch).when(switch.checked, |body| {
+        body.child(
+            device_settings::label(NOTE, LabelVariant::Note)
+                .id(FRAME_GENERATION_NOTE_ID)
+                .debug_selector(|| FRAME_GENERATION_NOTE_ID.to_owned()),
+        )
+    });
+
     let explanation = |text| {
         div()
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .px(px(brume::MENU_ROW_INSET))
+            .px(px(4.))
             .gap(px(brume::GAP_SMALL))
             .child(device_settings::label(text, LabelVariant::Note))
     };
@@ -1025,10 +1029,36 @@ pub(super) fn paint(
     });
     let mut viewport = viewport
         .child(mode)
+        .child(status)
         .child(performance)
         .child(performance_note)
         .child(upscaling)
-        .child(explanation(UPSCALING_NOTE));
+        .child(
+            explanation(UPSCALING_NOTE).when_some(single_gpu(generation), |body, name| {
+                body.child(
+                    div()
+                        .id(FRAME_GENERATION_GPU_ID)
+                        .role(Role::Label)
+                        .debug_selector(|| FRAME_GENERATION_GPU_ID.to_owned())
+                        .aria_label(format!("{GPU_LABEL}: {name}"))
+                        .my(px(12.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(14.))
+                        .gap(px(12.))
+                        .child(GPU_LABEL)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_right()
+                                .truncate()
+                                .text_color(brume::SECONDARY)
+                                .child(name.to_owned()),
+                        ),
+                )
+            }),
+        );
     if let Some(selector) = gpu_selector {
         viewport = viewport.child(paint_gpu_selector(
             page,
@@ -1049,7 +1079,7 @@ pub(super) fn paint(
                 .children(diagnostic.map(diagnostic_line)),
         )
     } else {
-        viewport
+        viewport.children(diagnostic.map(diagnostic_line))
     }
 }
 
@@ -1096,6 +1126,29 @@ mod tests {
     }
 
     #[test]
+    fn framegen_inspector_suppresses_idle_status_and_never_promises_a_rate() {
+        let mut value = base();
+        assert_eq!(status_message(&value), None);
+        value.requested = FrameGenerationMode::Twice;
+        assert_eq!(
+            status_message(&value).as_deref(),
+            Some("2× requested · Not active")
+        );
+        value.status = FrameGenerationStatus::Generating;
+        assert_eq!(status_message(&value).as_deref(), Some("Generating"));
+        value.status = FrameGenerationStatus::Unavailable(FrameGenerationUnavailable::Overload);
+        let status = status_message(&value).unwrap();
+        assert!(status.contains(FrameGenerationUnavailable::Overload.label()));
+        assert!(status.contains("Performance mode"));
+        value.requested = FrameGenerationMode::Off;
+        assert_eq!(
+            status_message(&value),
+            Some(status),
+            "a fallback must not hide the failure"
+        );
+    }
+
+    #[test]
     fn frame_generation_status_separates_requested_from_effective() {
         let mut value = base();
         value.requested = FrameGenerationMode::Twice;
@@ -1135,9 +1188,11 @@ mod tests {
     fn frame_generation_gpu_name_is_not_a_status() {
         let mut value = base();
         value.requested = FrameGenerationMode::Twice;
-        assert_eq!(gpu_line(&value), None);
+        assert_eq!(single_gpu(&value), None);
         value.rows[1].gpu_name = Some("Test GPU".into());
-        assert_eq!(gpu_line(&value).as_deref(), Some("GPU: Test GPU"));
+        assert_eq!(single_gpu(&value), Some("Test GPU"));
+        value.requested = FrameGenerationMode::Off;
+        assert_eq!(single_gpu(&value), Some("Test GPU"));
         // The GPU line never implies an effective mode.
         assert_eq!(status_lines(&value)[1], "Effective: Off");
     }

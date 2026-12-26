@@ -1,11 +1,4 @@
-//! Brume Capture root menu for the GPUI frontend.
-//!
-//! The menu presents a phase above verified playback metadata, followed by
-//! Playback (Pause/Resume, Restart, Reconnect, Open and Close), Application
-//! (Settings and logs) and Update (available release and manual check).
-//! The settings index and its sections are not implemented here;
-//! Settings activation is handed to the parent through one callback so this
-//! file never fabricates a page.
+//! Capture session actions and the inspector's logging and update actions.
 //!
 //! Identity rules:
 //!
@@ -33,8 +26,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Context, Div, FocusHandle, Pixels, Rgba, Role, ScrollHandle, SharedString, Stateful,
-    WeakEntity, Window, div, point, prelude::*, px, rgb,
+    Context, Div, Rgba, Role, ScrollHandle, SharedString, WeakEntity, Window, div, prelude::*, px,
 };
 
 use crate::{
@@ -48,18 +40,18 @@ use super::{
     chrome::Popup,
     companion_view::CompanionView,
     controls::{self, Activate, Activation, HitRegions, rate_fps},
+    settings_menu::{ControlFocus, leaf_caption, section_divider},
     top_chrome::{FocusTarget, apply_reveal},
     updates::{EXTERNAL_LINK_ICON, Offer, Status as UpdateStatus, Ticket, UPDATE_ICON},
 };
 
-/// Stable element identities, so the accessible names stay put across paints.
-pub(super) const ROOT_ID: &str = "menu-root";
+// Stable element identities, so the accessible names stay put across paints.
 pub(super) const SUBTITLE_ID: &str = "menuSubtitle";
 pub(super) const PAUSE_ID: &str = "menuPauseResume";
 pub(super) const RESTART_ID: &str = "menuRestart";
 pub(super) const RECONNECT_ID: &str = "menuReconnect";
 pub(super) const OPEN_ID: &str = "menuOpenCapture";
-pub(super) const SETTINGS_ID: &str = "menuSettings";
+
 pub(super) const CHECK_UPDATES_ID: &str = "menuCheckUpdates";
 pub(super) const UPDATE_STATUS_ID: &str = "menuUpdateStatus";
 pub(super) const UPDATE_RELEASE_ID: &str = "menuUpdateRelease";
@@ -67,15 +59,6 @@ pub(super) const UPDATE_HINT_ID: &str = "menuUpdateHint";
 const UPDATE_HINT: &str = "Or use your configured updater.";
 pub(super) const LOGS_ID: &str = "menuOpenLogs";
 pub(super) const CLOSE_ID: &str = "menuCloseCapture";
-
-/// Per-paint values the host supplies for this panel.
-pub(super) struct MenuInputs<'a> {
-    /// The popup epoch/identity this panel was rendered for.
-    pub(super) popup: Popup,
-    pub(super) height: Pixels,
-    /// Opens the settings index; the parent owns that navigation.
-    pub(super) on_settings: &'a Activate,
-}
 
 /// Facts the pure projection consumes, so the gates can be tested without a
 /// live `HostState`.
@@ -96,11 +79,11 @@ struct MenuFacts<'a> {
     update_offer: Option<(Ticket, &'a Offer)>,
 }
 
-/// The Capture root menu's rendered model. Visibility and enablement come from
+/// The inspector's rendered actions. Visibility and enablement come from
 /// the runtime gates; `*_generation` fields are the exact tokens the row binds.
 struct MenuModel {
     title: &'static str,
-    version: &'static str,
+
     phase: String,
     metadata: String,
     /// Colour of the status card's playback-state dot.
@@ -142,7 +125,7 @@ impl MenuModel {
             } else {
                 "Furami"
             },
-            version: env!("CARGO_PKG_VERSION"),
+
             phase: product_phase_text(&phase).to_owned(),
             // The runtime uses placeholder Live labels when neither verified
             // selection exists. A phase is enough in that state.
@@ -291,7 +274,7 @@ fn playback_indicator(product_phase: &str, paused: bool) -> Rgba {
     }
 }
 
-/// One row of the Capture root menu, in paint order.
+/// One action or status in the Capture and Preferences tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuRow {
     Pause,
@@ -299,29 +282,19 @@ enum MenuRow {
     Reconnect,
     Open,
     Close,
-    Settings,
+
     Logs,
     UpdateRelease,
     CheckUpdates,
     UpdateStatus,
 }
 
-/// A labelled group of the root menu.
+/// A group of actions belonging to one inspector section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MenuGroup {
+pub(super) enum MenuGroup {
     Playback,
     Application,
     Update,
-}
-
-impl MenuGroup {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Playback => "PLAYBACK",
-            Self::Application => "APPLICATION",
-            Self::Update => "UPDATE",
-        }
-    }
 }
 
 /// Visible rows in paint and Tab order. Disabled actions keep their place.
@@ -339,7 +312,7 @@ fn menu_sections(model: &MenuModel) -> Vec<(MenuGroup, Vec<MenuRow>)> {
     playback.push(MenuRow::Close);
     let mut sections = vec![(MenuGroup::Playback, playback)];
     if model.settings_visible {
-        let mut application = vec![MenuRow::Settings];
+        let mut application = Vec::new();
         if model.logs_visible {
             application.push(MenuRow::Logs);
         }
@@ -358,26 +331,12 @@ fn menu_sections(model: &MenuModel) -> Vec<(MenuGroup, Vec<MenuRow>)> {
     sections
 }
 
-// GPUI's ScrollHandle indexes direct children only. Rendering and focus
-// traversal share this order, including the non-focusable captions.
-enum MenuItem {
-    Caption(MenuGroup, bool),
-    Row(MenuRow, bool),
-}
-
-fn menu_items(model: &MenuModel) -> impl Iterator<Item = (usize, MenuItem)> {
+fn group_rows(model: &MenuModel, group: MenuGroup) -> Vec<MenuRow> {
     menu_sections(model)
         .into_iter()
-        .enumerate()
-        .flat_map(|(section, (group, rows))| {
-            std::iter::once(MenuItem::Caption(group, section == 0)).chain(
-                rows.into_iter()
-                    .enumerate()
-                    .map(|(index, row)| MenuItem::Row(row, index > 0)),
-            )
-        })
-        .enumerate()
-        .map(|(index, item)| (index + 1, item)) // The header is child 0.
+        .find(|(section, _)| *section == group)
+        .map(|(_, rows)| rows)
+        .unwrap_or_default()
 }
 
 /// One rendered row dispatch. Every variant carries the value rendered when
@@ -442,101 +401,107 @@ impl HostState {
 /// Fixed per-row focus handles owned by the parent view, so Pause↔Resume and
 /// every conditional row keep one mutable GPUI focus node.
 pub(super) struct PlaybackMenu {
-    pause: FocusHandle,
-    restart: FocusHandle,
-    reconnect: FocusHandle,
-    open: FocusHandle,
-    settings: FocusHandle,
-    check_updates: FocusHandle,
-    update_release: FocusHandle,
-    logs: FocusHandle,
-    close: FocusHandle,
+    pause: ControlFocus,
+    restart: ControlFocus,
+    reconnect: ControlFocus,
+    open: ControlFocus,
+    check_updates: ControlFocus,
+    update_release: ControlFocus,
+    logs: ControlFocus,
+    close: ControlFocus,
     had_offer: bool,
-    scroll: ScrollHandle,
-    last_popup: Option<Popup>,
 }
 
 impl PlaybackMenu {
     pub(super) fn new(cx: &mut Context<CompanionView>) -> Self {
         Self {
-            pause: cx.focus_handle(),
-            restart: cx.focus_handle(),
-            reconnect: cx.focus_handle(),
-            open: cx.focus_handle(),
-            settings: cx.focus_handle(),
-            check_updates: cx.focus_handle(),
-            update_release: cx.focus_handle(),
-            logs: cx.focus_handle(),
-            close: cx.focus_handle(),
+            pause: ControlFocus::new(cx),
+            restart: ControlFocus::new(cx),
+            reconnect: ControlFocus::new(cx),
+            open: ControlFocus::new(cx),
+            check_updates: ControlFocus::new(cx),
+            update_release: ControlFocus::new(cx),
+            logs: ControlFocus::new(cx),
+            close: ControlFocus::new(cx),
             had_offer: false,
-            scroll: ScrollHandle::new(),
-            last_popup: None,
         }
     }
 
-    /// The popup's Tab chain in paint order, skipping hidden and disabled
-    /// rows.
-    pub(super) fn focus_targets(&self, state: &HostState) -> Vec<FocusTarget> {
-        self.targets(&MenuModel::from_host(state)).collect()
-    }
-
-    fn targets(&self, model: &MenuModel) -> impl Iterator<Item = FocusTarget> {
-        menu_items(model).filter_map(|(index, item)| {
-            let MenuItem::Row(row, _) = item else {
-                return None;
-            };
-            let handle = match row {
-                MenuRow::Pause if model.pause_enabled() => &self.pause,
-                MenuRow::Restart if model.restart_enabled => &self.restart,
-                MenuRow::Reconnect if model.reconnect_enabled => &self.reconnect,
-                MenuRow::Open => &self.open,
-                MenuRow::Settings => &self.settings,
-                MenuRow::CheckUpdates => &self.check_updates,
-                MenuRow::UpdateRelease => &self.update_release,
-                MenuRow::Logs if model.logs_enabled => &self.logs,
-                MenuRow::Close if model.close_enabled => &self.close,
-                _ => return None,
-            };
-            Some(FocusTarget::scroll_item(handle, &self.scroll, index))
+    fn control(&self, row: MenuRow) -> Option<&ControlFocus> {
+        Some(match row {
+            MenuRow::Pause => &self.pause,
+            MenuRow::Restart => &self.restart,
+            MenuRow::Reconnect => &self.reconnect,
+            MenuRow::Open => &self.open,
+            MenuRow::CheckUpdates => &self.check_updates,
+            MenuRow::UpdateRelease => &self.update_release,
+            MenuRow::Logs => &self.logs,
+            MenuRow::Close => &self.close,
+            MenuRow::UpdateStatus => return None,
         })
     }
 
-    fn reveal_focus(&mut self, popup: Popup, model: &MenuModel, window: &Window) {
-        let opening = self.last_popup != Some(popup);
-        if opening {
-            self.last_popup = Some(popup);
-            self.scroll.set_offset(point(px(0.), px(0.)));
-        }
-        // A manual check can insert or remove a card above the focused button.
-        if opening || self.had_offer != model.update_offer.is_some() {
-            self.had_offer = model.update_offer.is_some();
-            if let Some(target) = self
-                .targets(model)
-                .find(|target| target.handle.is_focused(window))
-            {
-                apply_reveal(&target);
+    pub(super) fn focus_targets(
+        &self,
+        state: &HostState,
+        group: MenuGroup,
+        scroll: &ScrollHandle,
+    ) -> Vec<FocusTarget> {
+        let model = MenuModel::from_host(state);
+        group_rows(&model, group)
+            .into_iter()
+            .filter_map(|row| {
+                let enabled = match row {
+                    MenuRow::Pause => model.pause_enabled(),
+                    MenuRow::Restart => model.restart_enabled,
+                    MenuRow::Reconnect => model.reconnect_enabled,
+                    MenuRow::Logs => model.logs_enabled,
+                    MenuRow::Close => model.close_enabled,
+                    _ => true,
+                };
+                self.control(row)
+                    .filter(|_| enabled)
+                    .map(|control| control.target(scroll))
+            })
+            .collect()
+    }
+
+    pub(super) fn reveal_update(
+        &mut self,
+        state: &HostState,
+        scroll: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<CompanionView>,
+    ) {
+        let offered = state.updates.offer().is_some();
+        if self.had_offer != offered {
+            self.had_offer = offered;
+            if self.check_updates.handle.is_focused(window) {
+                // The new release row changes the button's measured position.
+                let target = self.check_updates.target(scroll);
+                let view = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    if target.handle.is_focused(window) {
+                        apply_reveal(&target);
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    }
+                });
             }
         }
     }
 }
 
-/// Render the Capture root menu content. The caller places it in the owned
-/// panel; this function never maps, positions or focuses a window.
+/// Render only the actions belonging to this part of the current tab.
 pub(super) fn paint(
-    menu: &mut PlaybackMenu,
+    menu: &PlaybackMenu,
     state: &Rc<RefCell<HostState>>,
-    inputs: &MenuInputs<'_>,
+    popup: Popup,
+    group: MenuGroup,
     regions: &HitRegions,
-    window: &Window,
     cx: &mut Context<CompanionView>,
-) -> Stateful<Div> {
-    let model = {
-        let state = state.borrow();
-        MenuModel::from_host(&state)
-    };
+) -> Div {
+    let model = MenuModel::from_host(&state.borrow());
     let weak = cx.weak_entity();
-    let popup = inputs.popup;
-    menu.reveal_focus(popup, &model, window);
     let pause_enabled = model.pause_enabled();
 
     let pause_label = if model.paused { "Resume" } else { "Pause" };
@@ -591,103 +556,14 @@ pub(super) fn paint(
         )
     });
 
-    let settings_activate = model.settings_visible.then(|| {
-        // Settings navigation belongs to the parent. Guard the popup identity
-        // so an obsolete panel cannot open a replacement page.
-        let state = Rc::clone(state);
-        let on_settings = Rc::clone(inputs.on_settings);
-        let activate: Activate = Rc::new(move |source, window, cx| {
-            let rendered = {
-                let state = state.borrow();
-                state.chrome.popup().is_some_and(|current| current == popup)
-                    && state.accepts_input()
-            };
-            if rendered {
-                on_settings(source, window, cx);
-            }
-        });
-        activate
-    });
-
-    let head = div()
-        .flex()
-        .flex_col()
-        .gap(px(brume::MENU_GROUP_GAP))
-        .child(super::settings_menu::heading(
-            model.title,
-            model.version,
-            None,
-        ));
-    let dot = model.indicator;
-    let status = controls::status_card()
-        .id(SUBTITLE_ID)
-        .debug_selector(|| SUBTITLE_ID.to_owned())
-        .text_color(brume::FOREGROUND)
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .min_h(px(brume::MENU_NAV_HEIGHT))
-        .px(px(brume::MENU_ROW_INSET))
-        .py(px(brume::MENU_CARD_PAD_Y))
-        .w_full()
-        .child(
-            div()
-                .size(px(15.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(Rgba {
-                    a: if dot == brume::PLAYBACK_PAUSED {
-                        0.16
-                    } else {
-                        0.18
-                    },
-                    ..dot
-                })
-                .child(div().size(px(9.)).rounded_full().bg(dot)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .line_height(px(20.))
-                        .font_weight(brume::FONT_WEIGHT_STRONG)
-                        .truncate()
-                        .child(model.phase.clone()),
-                )
-                .when(!model.metadata.is_empty(), |text| {
-                    text.child(note(model.metadata.clone()).text_size(px(12.5)).truncate())
-                }),
-        );
-    let mut viewport = super::settings_menu::page_viewport(ROOT_ID, inputs.height)
-        .accessibility_id(ROOT_ID)
-        .role(Role::Group)
-        .aria_label(model.title)
-        .debug_selector(|| "playbackMenuViewport".to_owned())
-        .track_scroll(&menu.scroll)
-        .child(
-            head.child(status)
-                .flex_shrink_0()
-                .mb(px(brume::MENU_ITEM_GAP)),
-        );
-
-    for (_, item) in menu_items(&model) {
-        let (row, spaced) = match item {
-            MenuItem::Caption(group, first) => {
-                viewport =
-                    viewport.child(controls::group_label(group.label(), first).flex_shrink_0());
-                continue;
-            }
-            MenuItem::Row(row, spaced) => (row, spaced),
-        };
-        let row = match row {
+    let mut viewport = div().w_full().flex().gap(px(brume::MENU_ITEM_GAP));
+    if group == MenuGroup::Playback {
+        viewport = viewport.flex_wrap();
+    } else {
+        viewport = viewport.flex_col();
+    }
+    for action in group_rows(&model, group) {
+        let row = match action {
             MenuRow::Pause => controls::menu_row(
                 controls::button(
                     PAUSE_ID,
@@ -697,32 +573,34 @@ pub(super) fn paint(
                     regions,
                     pause_activate.clone(),
                 )
-                .when(pause_enabled, |button| button.track_focus(&menu.pause)),
+                .when(pause_enabled, |button| {
+                    button.track_focus(&menu.pause.handle)
+                }),
             ),
             MenuRow::Restart => controls::menu_row(
                 controls::button(
                     RESTART_ID,
-                    "Restart capture",
+                    "Restart",
                     brume::icon("refresh"),
                     model.restart_enabled,
                     regions,
                     restart_activate.clone(),
                 )
                 .when(model.restart_enabled, |button| {
-                    button.track_focus(&menu.restart)
+                    button.track_focus(&menu.restart.handle)
                 }),
             ),
             MenuRow::Reconnect => controls::menu_row(
                 controls::button(
                     RECONNECT_ID,
-                    "Reconnect capture",
+                    "Reconnect",
                     brume::icon("refresh"),
                     model.reconnect_enabled,
                     regions,
                     reconnect_activate.clone(),
                 )
                 .when(model.reconnect_enabled, |button| {
-                    button.track_focus(&menu.reconnect)
+                    button.track_focus(&menu.reconnect.handle)
                 })
                 .debug_selector(|| RECONNECT_ID.to_owned()),
             ),
@@ -735,7 +613,7 @@ pub(super) fn paint(
                     regions,
                     open_activate.clone(),
                 )
-                .track_focus(&menu.open)
+                .track_focus(&menu.open.handle)
                 .debug_selector(|| OPEN_ID.to_owned()),
             ),
             MenuRow::Close => {
@@ -762,40 +640,12 @@ pub(super) fn paint(
                     .when(model.close_accent, |button| button.text_color(brume::ERROR))
                     .child(model.close_label)
                     .when(model.close_enabled, |button| {
-                        button.track_focus(&menu.close)
+                        button.track_focus(&menu.close.handle)
                     })
                     .debug_selector(|| CLOSE_ID.to_owned()),
                 )
             }
-            MenuRow::Settings => controls::menu_row(
-                controls::button_frame(
-                    SETTINGS_ID,
-                    "Settings",
-                    brume::icon("settings"),
-                    true,
-                    regions,
-                    settings_activate.clone(),
-                )
-                .aria_description("Capture, frame generation, audio, preferences")
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().truncate().child("Settings"))
-                        .child(
-                            note("Capture, frame generation, audio, preferences")
-                                .text_size(px(12.5))
-                                .line_height(px(18.))
-                                .truncate(),
-                        ),
-                )
-                .child(controls::navigation_chevron())
-                .track_focus(&menu.settings)
-                .debug_selector(|| SETTINGS_ID.to_owned()),
-            )
-            .h(px(brume::MENU_NAV_HEIGHT)),
+
             MenuRow::CheckUpdates => {
                 let view = weak.clone();
                 let activate: Activate = Rc::new(move |_, window, cx| {
@@ -812,7 +662,7 @@ pub(super) fn paint(
                         regions,
                         Some(activate),
                     )
-                    .track_focus(&menu.check_updates)
+                    .track_focus(&menu.check_updates.handle)
                     .debug_selector(|| CHECK_UPDATES_ID.to_owned()),
                 )
             }
@@ -858,7 +708,7 @@ pub(super) fn paint(
                     )
                     .aria_description(UPDATE_HINT)
                     .child(
-                        controls::glyph(UPDATE_ICON, brume::ICON_SIZE, rgb(0xbdb6ff)).flex_none(),
+                        controls::glyph(UPDATE_ICON, brume::ICON_SIZE, brume::ACCENT).flex_none(),
                     )
                     .child(
                         div()
@@ -880,13 +730,13 @@ pub(super) fn paint(
                                     .truncate(),
                             ),
                     )
-                    .child(controls::glyph(EXTERNAL_LINK_ICON, 18., rgb(0xb3b0e8)).flex_none())
-                    .track_focus(&menu.update_release)
+                    .child(controls::glyph(EXTERNAL_LINK_ICON, 18., brume::ACCENT).flex_none())
+                    .track_focus(&menu.update_release.handle)
                     .debug_selector(|| UPDATE_RELEASE_ID.to_owned()),
                 )
                 .h(px(64.))
-                .bg(rgb(0x303054))
-                .border_color(rgb(0x565785))
+                .bg(brume::CONTROL)
+                .border_color(brume::DIVIDER)
             }
             MenuRow::Logs => controls::menu_row(
                 controls::button(
@@ -897,16 +747,57 @@ pub(super) fn paint(
                     regions,
                     logs_activate.clone(),
                 )
-                .when(model.logs_enabled, |button| button.track_focus(&menu.logs))
+                .when(model.logs_enabled, |button| {
+                    button.track_focus(&menu.logs.handle)
+                })
                 .debug_selector(|| LOGS_ID.to_owned()),
             ),
         };
-        viewport = viewport.child(
-            row.flex_shrink_0()
-                .when(spaced, |row| row.mt(px(brume::MENU_ITEM_GAP))),
-        );
+        let row = row
+            .flex_shrink_0()
+            .when_some(menu.control(action), |row, control| {
+                row.child(control.measure())
+            });
+        viewport = viewport.child(if group == MenuGroup::Playback {
+            row.w_auto()
+                .px(px(8.))
+                .h(px(36.))
+                .gap(px(5.))
+                .text_size(px(13.))
+                .rounded(px(7.))
+        } else {
+            row
+        });
     }
-    viewport
+    if group != MenuGroup::Playback {
+        return viewport;
+    }
+    let subtitle = div()
+        .id(SUBTITLE_ID)
+        .debug_selector(|| SUBTITLE_ID.to_owned())
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .min_w_0()
+        .child(div().size(px(7.)).rounded_full().bg(model.indicator))
+        .child(note(model.phase).truncate());
+    div().child(
+        section_divider()
+            .id("captureSession")
+            .role(Role::Group)
+            .aria_label(format!("{} capture session", model.title))
+            .aria_description(model.metadata)
+            .gap(px(9.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(leaf_caption("Capture Session"))
+                    .child(subtitle),
+            )
+            .child(viewport),
+    )
 }
 
 /// Secondary text for live metadata and update feedback.
@@ -957,15 +848,15 @@ mod tests {
     #[cfg(all(feature = "gpui-tests", debug_assertions))]
     #[gpui::test]
     fn gpui_host_playback_menu_tab_reveals_rows_in_both_directions(cx: &mut gpui::TestAppContext) {
-        use super::{CHECK_UPDATES_ID, CLOSE_ID, CompanionView, HostState, OPEN_ID, SETTINGS_ID};
-        use crate::native_host::gpui::RuntimeCoordinator;
-        use gpui::{Modifiers, VisualTestContext, point, px, size};
+        use super::{CLOSE_ID, CompanionView, HostState, OPEN_ID};
+        use crate::native_host::gpui::{RuntimeCoordinator, settings_menu::Section};
+        use gpui::{Modifiers, VisualTestContext, px, size};
         use std::{cell::RefCell, rc::Rc, time::Instant};
 
         fn assert_visible(cx: &mut VisualTestContext, row: &'static str) {
             let item = cx.debug_bounds(row).expect("row laid out");
             let viewport = cx
-                .debug_bounds("playbackMenuViewport")
+                .debug_bounds("frameGenerationViewport")
                 .expect("viewport laid out");
             assert!(
                 item.top() >= viewport.top() && item.bottom() <= viewport.bottom(),
@@ -986,74 +877,44 @@ mod tests {
             .reconcile(true, host.view.snapshot.as_deref(), Instant::now());
         let mailbox = Rc::clone(&host.companion_paint);
         let state = Rc::new(RefCell::new(host));
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        state
+            .borrow_mut()
+            .chrome
+            .open_popup(Section::Capture.invoker(), Instant::now());
+        let (view, cx) = cx.add_window_view(|window, cx| {
             CompanionView::new(Rc::clone(&state), mailbox, window, cx)
         });
-        cx.simulate_resize(size(px(480.), px(140.)));
-        let options = cx.update(|window, cx| {
+        cx.simulate_resize(size(px(480.), px(420.)));
+        let settings = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            let viewport = window.viewport_size();
-            point(
-                viewport.width - px(brume::WINDOW_MARGIN + brume::EDGE),
-                viewport.height - px(brume::WINDOW_MARGIN + brume::CONTROL_HEIGHT / 2.),
-            )
-        });
-        cx.simulate_click(options, Modifiers::default());
-        let first = cx.update(|window, cx| {
+            view.update(cx, |view, cx| view.request_focus(false, window, cx));
             window.draw(cx).clear(cx);
-            window.focused(cx).expect("first row focused")
+            window.focused(cx).unwrap()
         });
+        let step = |cx: &mut VisualTestContext, key| {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.focused(cx).unwrap()
+            })
+        };
+        let close = step(cx, "shift-tab");
+        assert_visible(cx, CLOSE_ID);
+        assert_ne!(settings, close);
+        let open = step(cx, "shift-tab");
+        assert_ne!(open, close);
         assert_visible(cx, OPEN_ID);
+        assert_eq!(step(cx, "tab"), close);
+        assert_visible(cx, CLOSE_ID);
         assert!(cx.debug_bounds(super::UPDATE_RELEASE_ID).is_none());
         assert!(cx.debug_bounds(super::UPDATE_HINT_ID).is_none());
         let open_bounds = cx.debug_bounds(OPEN_ID).unwrap();
         let close_bounds = cx.debug_bounds(CLOSE_ID).unwrap();
-        assert_eq!(open_bounds.size, close_bounds.size);
-        assert_eq!(open_bounds.left(), close_bounds.left());
-        assert_eq!(
-            close_bounds.top() - open_bounds.bottom(),
-            px(brume::MENU_ITEM_GAP)
+        assert_eq!(open_bounds.size.height, close_bounds.size.height);
+        assert!(
+            open_bounds.right() <= close_bounds.left()
+                || open_bounds.bottom() <= close_bounds.top()
         );
-
-        cx.simulate_keystrokes("tab");
-        let close = cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.focused(cx).expect("Close focused")
-        });
-        assert_ne!(close, first);
-        assert_visible(cx, CLOSE_ID);
-
-        cx.simulate_keystrokes("tab");
-        let settings = cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.focused(cx).expect("Settings focused")
-        });
-        assert_ne!(settings, close);
-        assert_visible(cx, SETTINGS_ID);
-
-        cx.simulate_keystrokes("tab");
-        let check_updates = cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.focused(cx).expect("Check for updates focused")
-        });
-        assert_ne!(check_updates, settings);
-        assert_visible(cx, CHECK_UPDATES_ID);
-
-        for (row, focus) in [
-            (SETTINGS_ID, settings.clone()),
-            (CLOSE_ID, close.clone()),
-            (OPEN_ID, first),
-            (CHECK_UPDATES_ID, check_updates.clone()),
-            (SETTINGS_ID, settings.clone()),
-            (CLOSE_ID, close),
-        ] {
-            cx.simulate_keystrokes("shift-tab");
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                assert!(focus.is_focused(window));
-            });
-            assert_visible(cx, row);
-        }
 
         let bounds = cx.debug_bounds(CLOSE_ID).expect("Close laid out");
         cx.update(|window, _| {
@@ -1067,8 +928,9 @@ mod tests {
         });
 
         cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx.debug_bounds(CLOSE_ID).expect("Close hovered");
+        cx.update(|window, _| {
             let close_bounds = bounds.scale(window.scale_factor());
             assert!(
                 window.painted_quads().iter().any(|quad| {
@@ -1080,13 +942,14 @@ mod tests {
 
         // Reconnect replaces Open even if can_open is still true. Neither it
         // nor Close leaves a Tab stop while the snapshot is closing.
-        cx.simulate_keystrokes("tab");
+        let close_focus = close;
+        assert_eq!(step(cx, "tab"), settings);
         {
             let mut host = state.borrow_mut();
             host.view.snapshot = Some(Rc::new(snapshot(true, true)));
             host.view.logging_enabled = true;
         }
-        cx.simulate_resize(size(px(480.), px(650.)));
+        cx.simulate_resize(size(px(480.), px(900.)));
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(settings.is_focused(window));
@@ -1094,18 +957,23 @@ mod tests {
         assert!(cx.debug_bounds(OPEN_ID).is_none());
         let reconnect = cx.debug_bounds(super::RECONNECT_ID).expect("Reconnect");
         let close = cx.debug_bounds(CLOSE_ID).expect("disabled Close");
-        assert_eq!(close.top() - reconnect.bottom(), px(brume::MENU_ITEM_GAP));
-        let logs = cx.debug_bounds(super::LOGS_ID).expect("opt-in logs");
-        let settings = cx.debug_bounds(SETTINGS_ID).expect("Settings");
-        assert_eq!(logs.top() - settings.bottom(), px(brume::MENU_ITEM_GAP));
+        assert!(reconnect.right() <= close.left() || reconnect.bottom() <= close.top());
+        assert!(cx.debug_bounds(super::LOGS_ID).is_none());
         cx.update(|window, _| {
             let close = close.scale(window.scale_factor());
             assert!(window.painted_quads().iter().any(|quad| {
                 quad.bounds == close && quad.background == brume::DISABLED_FILL.into()
             }));
         });
-        cx.simulate_keystrokes("shift-tab");
-        cx.update(|window, _| assert!(check_updates.is_focused(window)));
+        let previous = step(cx, "shift-tab");
+        assert_ne!(previous, close_focus);
+        assert_ne!(previous, open);
+        let prefs = cx.debug_bounds("menuTabPreferences").unwrap();
+        cx.simulate_click(prefs.center(), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let logs = cx.debug_bounds(super::LOGS_ID).expect("opt-in logs");
+        let check = cx.debug_bounds(super::CHECK_UPDATES_ID).expect("updates");
+        assert!(logs.bottom() <= check.top());
 
         if let RuntimeCoordinator::Capture(runtime) = &mut state.borrow_mut().runtime {
             cleanup(runtime);
@@ -1281,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn root_groups_capture_actions_before_application_and_update() {
+    fn inspector_groups_session_logs_and_update_actions() {
         let playing = snapshot(true, false);
         let mut facts = fixture(Some(&playing));
         facts.logging_enabled = true;
@@ -1299,10 +1167,7 @@ mod tests {
                         MenuRow::Close
                     ]
                 ),
-                (
-                    MenuGroup::Application,
-                    vec![MenuRow::Settings, MenuRow::Logs]
-                ),
+                (MenuGroup::Application, vec![MenuRow::Logs]),
                 (
                     MenuGroup::Update,
                     vec![MenuRow::CheckUpdates, MenuRow::UpdateStatus]
@@ -1328,11 +1193,11 @@ mod tests {
                         MenuRow::Close
                     ]
                 ),
-                (MenuGroup::Application, vec![MenuRow::Settings]),
+                (MenuGroup::Application, vec![]),
                 (MenuGroup::Update, vec![MenuRow::CheckUpdates]),
             ]
         );
-        assert_eq!(MenuGroup::Update.label(), "UPDATE");
+        assert!(super::group_rows(&model, MenuGroup::Application).is_empty());
     }
 
     #[test]

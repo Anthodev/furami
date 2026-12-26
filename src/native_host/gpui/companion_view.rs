@@ -19,8 +19,9 @@ use super::{
     controls::{self, Activate, Activation, HitRegions, OPTIONS_ID, PAUSE_RESUME_ID},
     decisions::{self, DecisionFocus, Identity},
     install_window_close,
+    intervalle_layout::{BAR_HEIGHT, panel_width},
     settings_menu::{Navigate, Section, SettingsMenu, choice_overlay::ChoiceOverlay},
-    top_chrome::{self, FocusTarget, SelectorKind, TopChrome},
+    top_chrome::{self, BarLayout, BarTools, FocusTarget, SelectorKind, TopChrome},
     updates::{self, NoticeAction, Outcome, Ticket},
     volume,
     x11::HitRect,
@@ -61,8 +62,10 @@ pub(super) struct CompanionView {
     menu: Option<SettingsMenu>,
     capture_context: CaptureContext,
     primary: FocusHandle,
+    stats: FocusHandle,
     options: FocusHandle,
     window_mode: FocusHandle,
+    hovered_bar_item: Option<&'static str>,
     volume_slider: FocusHandle,
     volume_mute: FocusHandle,
     menu_pause: FocusHandle,
@@ -72,6 +75,7 @@ pub(super) struct CompanionView {
     decision_focus: DecisionFocus,
     decision_scroll: gpui::ScrollHandle,
     suspended_focus: Option<SuspendedFocus>,
+    selector_origin: Option<(Popup, FocusTarget)>,
     _focus_lost: Subscription,
 }
 
@@ -103,8 +107,10 @@ impl CompanionView {
             menu,
             capture_context: CaptureContext::new(),
             primary: cx.focus_handle(),
+            stats: cx.focus_handle(),
             options: cx.focus_handle(),
             window_mode: cx.focus_handle(),
+            hovered_bar_item: None,
             volume_slider: cx.focus_handle(),
             volume_mute: cx.focus_handle(),
             menu_pause: cx.focus_handle(),
@@ -114,6 +120,7 @@ impl CompanionView {
             decision_focus: DecisionFocus::new(cx),
             decision_scroll: gpui::ScrollHandle::new(),
             suspended_focus: None,
+            selector_origin: None,
             _focus_lost: focus_lost,
         }
     }
@@ -154,19 +161,22 @@ impl CompanionView {
         }
         if let Some(top) = &self.top {
             let mut targets = top_chrome::chrome_targets(top, &state, cx);
-            if state
-                .view
-                .snapshot
-                .as_deref()
-                .is_some_and(|snapshot| snapshot.can_set_gain)
-            {
-                targets.push(focus_target(&self.volume_slider));
-                targets.push(focus_target(&self.volume_mute));
+            if let Some(snapshot) = state.view.snapshot.as_ref() {
+                if state.action().is_some() {
+                    targets.push(focus_target(&self.primary));
+                }
+                targets.push(focus_target(&top.audio));
+                if snapshot.can_set_gain {
+                    targets.push(focus_target(&self.volume_mute));
+                    targets.push(focus_target(&self.volume_slider));
+                }
+                if !snapshot.closing {
+                    targets.push(focus_target(&self.stats));
+                }
+                targets.push(focus_target(&self.options));
+                targets.push(focus_target(&top.fullscreen));
             }
             targets.extend(capture_context::targets(&self.capture_context, &state, cx));
-            if state.view.snapshot.is_some() {
-                targets.push(focus_target(&self.options));
-            }
             if state.updates.notice().is_some() {
                 targets.push(focus_target(&self.update_release));
                 targets.push(focus_target(&self.update_dismiss));
@@ -196,12 +206,14 @@ impl CompanionView {
         top_chrome::apply_reveal(target);
         if keyboard {
             let mut state = self.state.borrow_mut();
-            if target.handle == self.volume_slider || target.handle == self.volume_mute {
-                state.volume.keyboard_expand();
-            }
+
             state.chrome.keyboard(true, Instant::now());
         }
         cx.notify();
+    }
+
+    pub(super) fn remember_selector_origin(&mut self, popup: Popup, trigger: FocusTarget) {
+        self.selector_origin = Some((popup, trigger));
     }
 
     pub(super) fn focus_selector(
@@ -211,9 +223,18 @@ impl CompanionView {
         cx: &mut Context<Self>,
     ) {
         self.suspended_focus = None;
-        let open = selector_popup(self.state.borrow().chrome.popup());
-        if open && let Some(target) = self.focus_targets(cx).first() {
-            self.focus_target(target, keyboard, window, cx);
+        if !selector_popup(self.state.borrow().chrome.popup()) {
+            return;
+        }
+        let target = self
+            .top
+            .as_ref()
+            .and_then(|top| {
+                top_chrome::selector_target(top, &self.state.borrow(), None, window, cx)
+            })
+            .or_else(|| self.focus_targets(cx).into_iter().next());
+        if let Some(target) = target {
+            self.focus_target(&target, keyboard, window, cx);
         }
     }
 
@@ -255,12 +276,20 @@ impl CompanionView {
                 return;
             }
             state.stop_top_refresh();
-            state.settings_refresh_due = None;
+            state.schedule_settings_refresh(Instant::now());
             if !accepts_chrome(&state) {
                 None
             } else if Section::from_popup(rendered).is_some() {
                 state.focus_intent = true;
                 Some(self.options.clone())
+            } else if let Some((_, origin)) = self
+                .selector_origin
+                .take()
+                .filter(|(selector, _)| *selector == rendered)
+            {
+                state.focus_intent = true;
+                top_chrome::apply_reveal(&origin);
+                Some(origin.handle)
             } else if let Some(top) = &self.top {
                 let handle = state
                     .view
@@ -297,11 +326,13 @@ impl CompanionView {
         }
     }
 
-    pub(super) fn finish_mode_editor(&self, group: &FocusHandle, cx: &mut Context<Self>) {
-        if let Some(top) = &self.top {
-            top.finish_editor(&mut self.state.borrow_mut(), group, cx);
-            cx.notify();
-        }
+    pub(super) fn finish_mode_editor(&self, group: &FocusHandle, cx: &mut Context<Self>) -> bool {
+        let accepted = self
+            .top
+            .as_ref()
+            .is_some_and(|top| top.finish_editor(&mut self.state.borrow_mut(), group, cx));
+        cx.notify();
+        accepted
     }
 
     fn request_video_focus(&self) {
@@ -448,6 +479,11 @@ impl CompanionView {
                 return true;
             }
         }
+        if Section::from_popup(popup).is_some()
+            && position.y >= window.viewport_size().height - px(BAR_HEIGHT)
+        {
+            return false;
+        }
         if panel
             .and_then(|panel| panel.get())
             .is_some_and(|bounds| !bounds.contains(position))
@@ -477,8 +513,12 @@ impl CompanionView {
                     return;
                 }
                 "enter" if !modifiers.modified() => {
-                    if !event.is_held {
-                        self.finish_mode_editor(group, cx);
+                    let popup = self.state.borrow().chrome.popup();
+                    if !event.is_held
+                        && let Some(popup) = popup
+                        && self.finish_mode_editor(group, cx)
+                    {
+                        self.dismiss_popup(popup, window, cx);
                     }
                     cx.stop_propagation();
                     return;
@@ -486,6 +526,22 @@ impl CompanionView {
                 // Space and other printable keys reach the registered GPUI
                 // input handler; only the navigation keys below are routed.
                 _ => {}
+            }
+        } else if !modifiers.modified()
+            && matches!(event.keystroke.key.as_str(), "up" | "down" | "home" | "end")
+            && let Some(top) = &self.top
+        {
+            let target = top_chrome::selector_target(
+                top,
+                &self.state.borrow(),
+                Some(event.keystroke.key.as_str()),
+                window,
+                cx,
+            );
+            if let Some(target) = target {
+                self.focus_target(&target, true, window, cx);
+                cx.stop_propagation();
+                return;
             }
         }
         match event.keystroke.key.as_str() {
@@ -500,7 +556,7 @@ impl CompanionView {
                     if let Some(popup) = popup {
                         self.dismiss_popup(popup, window, cx);
                     } else {
-                        self.open_menu(Section::Index, false, window, cx);
+                        self.open_menu(Section::Capture, false, window, cx);
                     }
                 }
             }
@@ -718,12 +774,17 @@ impl CompanionView {
         Rc::new(move |source, window, cx| {
             if let Some(view) = weak.upgrade() {
                 view.update(cx, |view, cx| {
-                    view.open_menu(
-                        Section::Root,
-                        source == Activation::Accessibility,
-                        window,
-                        cx,
-                    );
+                    let popup = view.state.borrow().chrome.popup();
+                    if let Some(popup) = popup.filter(|p| Section::from_popup(*p).is_some()) {
+                        view.dismiss_popup(popup, window, cx);
+                    } else {
+                        view.open_menu(
+                            Section::Capture,
+                            source == Activation::Accessibility,
+                            window,
+                            cx,
+                        );
+                    }
                 });
             }
         })
@@ -766,7 +827,7 @@ impl CompanionView {
                         state.focus_intent |= source == Activation::Accessibility;
                         state.activate(rendered);
                     }
-                    let target = if popup.is_some() {
+                    let target = if popup.is_some_and(|p| p.invoker == OPTIONS_ID) {
                         &this.menu_pause
                     } else {
                         &this.primary
@@ -793,11 +854,186 @@ impl CompanionView {
         })
     }
 
-    /// Paint the published volume rail and wire its dispatch and hover. The
-    /// rail records its full extent in the frame's [`HitRegions`], so presses
-    /// over it belong to the companion rather than the video child.
+    fn stats_action(rendered_hidden: bool, cx: &Context<Self>) -> Activate {
+        let view = cx.weak_entity();
+        Rc::new(move |source, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                let mut state = this.state.borrow_mut();
+                if !top_chrome::ribbon_accepts(&state)
+                    || state.view.stats_hidden != rendered_hidden
+                    || !state.view.snapshot.as_ref().is_some_and(|s| !s.closing)
+                {
+                    return;
+                }
+                state.focus_intent |= source == Activation::Accessibility;
+                let update = state.runtime.set_stats_hidden(!rendered_hidden);
+                state.consume(update);
+                cx.notify();
+            });
+        })
+    }
+
+    // GPUI hitboxes include the whole rail, even its empty space. A leave
+    // notification can arrive after the next control's enter notification.
+    pub(super) fn bar_item_hover(
+        &mut self,
+        id: &'static str,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered || self.hovered_bar_item == Some(id) {
+            self.hovered_bar_item = hovered.then_some(id);
+            cx.notify();
+        }
+    }
+
+    fn bar_tools(
+        &self,
+        layout: &BarLayout,
+        window: &mut Window,
+        regions: &HitRegions,
+        cx: &Context<Self>,
+    ) -> BarTools {
+        let state = self.state.borrow();
+        let interactive = top_chrome::ribbon_accepts(&state) && state.view.snapshot.is_some();
+        let action = state.action();
+        let (play_label, icon) = primary_presentation(action, state.view.paused);
+        let hidden = state.view.stats_hidden;
+        let keyboard = state.chrome.keyboard_focused() || window.last_input_was_keyboard();
+        let hovered = self.hovered_bar_item.filter(|_| !keyboard);
+        let mut hint = None;
+        let mut button = |id: &'static str,
+                          label: &'static str,
+                          icon: &'static str,
+                          focus: &FocusHandle,
+                          activate: Option<Activate>,
+                          color| {
+            if hovered == Some(id) || (keyboard && focus.is_focused(window)) {
+                hint = Some((id, label.into()));
+            }
+            let enabled = interactive && activate.is_some();
+            let mut element = div()
+                .id(id)
+                .accessibility_id(id)
+                .debug_selector(|| id.to_owned())
+                .on_hover(
+                    cx.listener(move |this, hovered, _, cx| this.bar_item_hover(id, *hovered, cx)),
+                )
+                .size(px(layout.button))
+                .rounded(px(7.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_stop(enabled)
+                .border_2()
+                .border_color(gpui::transparent_black())
+                .children(brume::icon(icon).map(|icon| controls::glyph(icon, 20., color)));
+            if interactive && let Some(activate) = activate {
+                element = controls::with_activation(
+                    element
+                        .track_focus(focus)
+                        .focus_visible(|style| style.border_color(brume::ACCENT))
+                        .hover(move |style| {
+                            style.bg(if id == "bar-play" {
+                                brume::PLAY_HOVER
+                            } else {
+                                brume::CONTROL_HOVER
+                            })
+                        })
+                        .active(|style| style.bg(brume::CONTROL_PRESSED)),
+                    activate,
+                );
+            }
+            element
+        };
+        let play = button(
+            "bar-play",
+            play_label,
+            if icon == "pause" {
+                "intervalle-pause"
+            } else {
+                "intervalle-play"
+            },
+            &self.primary,
+            self.primary_action(action, state.chrome.popup(), cx),
+            brume::PLAY_INK,
+        )
+        .ml_auto()
+        .rounded_full()
+        .bg(if action.is_some() {
+            brume::PLAY
+        } else {
+            brume::DISABLED_TEXT
+        });
+        let stats = button(
+            "bar-stats",
+            if hidden {
+                "Show stream statistics"
+            } else {
+                "Hide stream statistics"
+            },
+            "intervalle-stats",
+            &self.stats,
+            state
+                .view
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| !s.closing)
+                .then(|| Self::stats_action(hidden, cx)),
+            if hidden {
+                brume::FOREGROUND
+            } else {
+                brume::ACCENT
+            },
+        )
+        .aria_toggled(if hidden {
+            gpui::Toggled::False
+        } else {
+            gpui::Toggled::True
+        })
+        .when(!hidden, |b| b.bg(brume::BAR_SELECTED));
+        let settings = button(
+            "optionsTrigger",
+            "Settings",
+            "intervalle-panel",
+            &self.options,
+            Some(Self::options_action(cx)),
+            brume::FOREGROUND,
+        )
+        .w(px(layout.settings))
+        .when(layout.extended(), |b| b.child("Settings"))
+        .when(state.chrome.inspector().is_some(), |b| {
+            b.bg(brume::BAR_SELECTED)
+        });
+        if (hovered == Some(volume::MUTE_ID)
+            || (keyboard
+                && (self.volume_slider.is_focused(window) || self.volume_mute.is_focused(window))))
+            && let Some(snapshot) = &state.view.snapshot
+        {
+            hint = Some((
+                volume::MUTE_ID,
+                volume::hint(snapshot.live.muted, snapshot.live.volume_percent),
+            ));
+        }
+        BarTools {
+            hovered,
+            hint,
+            play: play.into_any_element(),
+            volume: self
+                .volume_rail(layout, window, regions, cx)
+                .into_any_element(),
+            stats: stats.into_any_element(),
+            settings: settings.into_any_element(),
+        }
+    }
+
     fn volume_rail(
         &self,
+        layout: &BarLayout,
         window: &mut Window,
         regions: &HitRegions,
         cx: &Context<Self>,
@@ -816,22 +1052,7 @@ impl CompanionView {
                 });
             }
         });
-        let hover: volume::Hover = {
-            let weak = cx.weak_entity();
-            Rc::new(move |hovered, _, cx| {
-                if let Some(view) = weak.upgrade() {
-                    view.update(cx, |this, cx| {
-                        if this.state.borrow_mut().volume.hover(hovered) {
-                            cx.notify();
-                        }
-                    });
-                }
-            })
-        };
         let state = self.state.borrow();
-        let expanded = state
-            .volume
-            .expanded(self.volume_slider.contains_focused(window, cx));
         let (enabled, percent, muted) =
             state
                 .view
@@ -844,23 +1065,38 @@ impl CompanionView {
                         snapshot.live.muted,
                     )
                 });
+        let enabled = enabled && top_chrome::ribbon_accepts(&state);
+        let pressed = state.volume.drag_handle();
+        let keyboard = state.chrome.keyboard_focused() || window.last_input_was_keyboard();
+        let visual_focus = keyboard && self.volume_slider.is_focused(window);
+        let show_track = !layout.minimal()
+            || (enabled
+                && (pressed.get()
+                    || self.hovered_bar_item == Some(volume::MUTE_ID)
+                    || visual_focus
+                    || (keyboard && self.volume_mute.is_focused(window))));
         volume::rail(
             volume::Rail {
-                viewport: window.viewport_size(),
-                expanded,
+                width: layout.slider,
+                gap: layout.gap,
+                button: layout.button,
+                show_percent: layout.extended(),
                 enabled,
-                visual_focus: self.volume_slider.contains_focused(window, cx)
-                    && window.last_input_was_keyboard(),
+                show_track,
+                visual_focus,
                 volume_percent: percent,
                 muted,
             },
             &self.volume_slider,
             &self.volume_mute,
             regions,
-            state.volume.drag_handle(),
-            hover,
+            pressed,
             dispatch,
         )
+        .on_hover(
+            cx.listener(|this, hovered, _, cx| this.bar_item_hover(volume::MUTE_ID, *hovered, cx)),
+        )
+        .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
         .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
             let outcome = this.state.borrow_mut().volume_wheel(event, true);
             if outcome != volume::WheelOutcome::Ignore {
@@ -893,13 +1129,18 @@ impl Render for CompanionView {
         };
         let regions = HitRegions::new();
         let gate_popup = popup.filter(|popup| popup.invoker == OPTIONS_ID);
+        let inspector = self.state.borrow().chrome.inspector();
         let capture_menu =
-            popup.and_then(|popup| Section::from_popup(popup).map(|section| (popup, section)));
+            inspector.and_then(|popup| Section::from_popup(popup).map(|section| (popup, section)));
+        let bar_regions = HitRegions::new();
         let choices = capture_menu.map(|_| ChoiceOverlay::default());
         if let Some(menu) = &mut self.menu {
             menu.reconcile(capture_menu.map(|(popup, _)| popup));
         }
         let blank = opacity <= 0.;
+        if blank || !enabled || reset.is_some() {
+            self.hovered_bar_item = None;
+        }
         let mut content = if blank {
             PaintContent::Blank
         } else {
@@ -913,22 +1154,79 @@ impl Render for CompanionView {
         let panel = popup.filter(|_| enabled).map(|_| Rc::new(Cell::new(None)));
 
         if !blank
+            && enabled
             && reset.is_none()
-            && let Some(top) = &mut self.top
+            && let Some(menu) = &mut self.menu
+            && let (Some((popup, section)), Some(choices)) = (capture_menu, choices.as_ref())
         {
+            let size = window.viewport_size();
+            let width = px(panel_width(size.width.into()));
+            let height = (size.height - px(BAR_HEIGHT)).max(px(1.));
+            let body = menu.paint(
+                &self.state,
+                (popup, section),
+                height,
+                &Self::menu_navigation(popup, cx),
+                &regions,
+                choices,
+                window,
+                cx,
+            );
+            chrome = chrome.child(
+                div()
+                    .id("capture-menu-panel")
+                    .debug_selector(|| "capture-menu-panel".to_owned())
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .w(width)
+                    .h(height)
+                    .bg(brume::BASE)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .w(px(1.))
+                            .h_full()
+                            .bg(brume::SEPARATOR),
+                    )
+                    .children(
+                        panel
+                            .as_ref()
+                            .filter(|_| !selector_popup(self.state.borrow().chrome.popup()))
+                            .map(|panel| measure_panel(Rc::clone(panel))),
+                    )
+                    .child(body),
+            );
+        }
+        // A shared selector paints above its inspector. A nested choice list,
+        // however, owns input ahead of both surfaces, including wheel and AT.
+        let choice_list = choices.as_ref().and_then(ChoiceOverlay::paint);
+        self.state
+            .borrow_mut()
+            .chrome
+            .set_choice_open(choice_list.is_some());
+        if !blank && reset.is_none() && !qualification {
+            let layout = BarLayout::new(window.viewport_size().width.into());
+            let tools = self.bar_tools(&layout, window, &regions, cx);
             chrome = chrome.child(top_chrome::paint(
-                top,
+                self.top.as_mut().expect("capture chrome"),
                 &self.state,
                 popup,
                 enabled,
+                layout,
+                tools,
                 panel.as_ref(),
-                &regions,
+                if inspector.is_some() {
+                    &bar_regions
+                } else {
+                    &regions
+                },
                 window,
                 cx,
             ));
-            if popup.is_none() {
-                chrome = chrome.child(self.volume_rail(window, &regions, cx));
-            }
+
             let (context, stats_visible) = capture_context::paint(
                 &self.capture_context,
                 &self.state,
@@ -941,59 +1239,6 @@ impl Render for CompanionView {
                 content = PaintContent::ChromeWithStats;
             }
             chrome = chrome.child(context);
-        }
-        if !blank
-            && enabled
-            && reset.is_none()
-            && let Some(menu) = &mut self.menu
-        {
-            let margin = px(brume::WINDOW_MARGIN);
-            let options = controls::button(
-                "optionsTrigger",
-                "Options",
-                brume::icon("adjustments"),
-                popup.is_none(),
-                &regions,
-                popup.is_none().then(|| Self::options_action(cx)),
-            )
-            .aria_label("Capture options")
-            .when(popup.is_none(), |button| button.track_focus(&self.options))
-            .absolute()
-            .right(margin)
-            .bottom(margin);
-            chrome = chrome.child(options);
-            if let (Some((popup, section)), Some(choices)) = (capture_menu, choices.as_ref()) {
-                let size = window.viewport_size();
-                let bottom = margin + px(brume::CONTROL_HEIGHT + brume::GAP);
-                let width = px(brume::MENU_WIDTH).min((size.width - margin * 2.).max(px(1.)));
-                let height = (size.height - bottom - margin).max(px(1.));
-                let body = menu.paint(
-                    &self.state,
-                    (popup, section),
-                    (height - px(2.)).max(px(1.)), // reserve the panel's borders
-                    &Self::menu_navigation(popup, cx),
-                    &regions,
-                    choices,
-                    window,
-                    cx,
-                );
-                chrome = chrome.child(
-                    div()
-                        .id("capture-menu-panel")
-                        .debug_selector(|| "capture-menu-panel".to_owned())
-                        .absolute()
-                        .right(margin)
-                        .bottom(bottom)
-                        .w(width)
-                        .max_h(height)
-                        .rounded(px(brume::RADIUS_MENU))
-                        .border_1()
-                        .border_color(brume::SEPARATOR)
-                        .bg(brume::panel_background())
-                        .children(panel.as_ref().map(|panel| measure_panel(Rc::clone(panel))))
-                        .child(body),
-                );
-            }
         }
         if modal && let Some(identity) = reset {
             let state = self.state.borrow();
@@ -1199,14 +1444,20 @@ impl Render for CompanionView {
                 );
             }
         }
-        // A popup still owns the entire native input shape. Keep a new
-        // notice pending until its buttons can be used without punching through.
+        // Keep notices pending while another surface owns popup focus.
         if enabled && popup.is_none() && reset.is_none() {
             chrome = chrome.children(self.paint_update_notice(&regions, window, cx));
         }
-        let choice_list = choices.as_ref().and_then(ChoiceOverlay::paint);
         let pointer_panel = panel.clone();
         let pointer_choices = choices.clone();
+        let release =
+            |this: &mut Self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+                let mut state = this.state.borrow_mut();
+                if state.volume.cancel_drag() {
+                    cx.notify();
+                }
+                state.chrome.press(false, Instant::now());
+            };
 
         div()
             .id("furami-companion")
@@ -1247,28 +1498,14 @@ impl Render for CompanionView {
                     }
                 }),
             )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
-                    let mut state = this.state.borrow_mut();
-                    state.volume.cancel_drag();
-                    state.chrome.press(false, Instant::now());
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| {
-                    let mut state = this.state.borrow_mut();
-                    state.volume.cancel_drag();
-                    state.chrome.press(false, Instant::now());
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+            .on_mouse_up(MouseButton::Left, cx.listener(release))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(release))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let mut state = this.state.borrow_mut();
-                if event.pressed_button != Some(MouseButton::Left) {
-                    state.volume.cancel_drag();
+                if event.pressed_button != Some(MouseButton::Left) && state.volume.cancel_drag() {
+                    cx.notify();
                 }
-                state.volume.pointer();
+
                 state.chrome.pointer(event.position, Instant::now());
             }))
             .child(chrome)
@@ -1278,7 +1515,11 @@ impl Render for CompanionView {
                 content,
                 popup,
                 panel,
-                regions,
+                if inspector.is_some() {
+                    bar_regions
+                } else {
+                    regions
+                },
                 move || modal || choices.as_ref().is_some_and(ChoiceOverlay::is_placed),
                 cx.weak_entity(),
             ))
@@ -1374,12 +1615,17 @@ fn paint_marker(
             };
             let hits = if blank {
                 Vec::new()
-            } else if popup.is_some() {
-                panel
+            } else if let Some(popup) = popup {
+                let mut hits: Vec<_> = panel
                     .and_then(|panel| panel.get())
                     .map(hit_rect)
                     .into_iter()
-                    .collect()
+                    .collect();
+                if Section::from_popup(popup).is_some() {
+                    // Only the measured strip, never scroll children outside their viewport.
+                    hits.extend(regions.rects().into_iter().map(hit_rect));
+                }
+                hits
             } else {
                 regions.rects().into_iter().map(hit_rect).collect()
             };
@@ -1481,6 +1727,462 @@ mod interaction_tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn gpui_host_intervalle_validated_resolution_returns_to_the_inspector_field(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut host, cleanup) = framegen_gpu_menu();
+        host.chrome
+            .open_popup(Section::Capture.invoker(), Instant::now());
+        let inspector = host.chrome.popup();
+        let mailbox = Rc::clone(&host.companion_paint);
+        let state = Rc::new(RefCell::new(host));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            CompanionView::new(Rc::clone(&state), mailbox, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(960.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let origin = cx.debug_bounds("inputSize").unwrap().center();
+        cx.simulate_click(origin, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(
+            state.borrow().chrome.popup().unwrap().invoker,
+            top_chrome::SIZE_ID
+        );
+        assert!(state.borrow().inspector_open());
+        assert!(
+            !state
+                .borrow()
+                .view
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .catalog
+                .size_rows
+                .is_empty()
+        );
+        activate_with_enter(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(
+            state
+                .borrow()
+                .view
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .intent_error
+                .is_none()
+        );
+        assert_eq!(state.borrow().chrome.popup(), inspector);
+        assert!(cx.debug_bounds("top-selector-popup").is_none());
+        activate_with_enter(cx);
+        assert_eq!(
+            state.borrow().chrome.popup().unwrap().invoker,
+            top_chrome::SIZE_ID
+        );
+        if let RuntimeCoordinator::Capture(runtime) = &mut state.borrow_mut().runtime {
+            cleanup(runtime);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn gpui_host_intervalle_selector_tracks_selection_and_restores_inspector(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::projection::OutputRow;
+        let mut runtime = RuntimeCoordinator::for_companion_view_test();
+        let mut snapshot = runtime.poll().ui_snapshot.expect("capture projection");
+        let output = &mut Rc::make_mut(&mut snapshot).output;
+        output.selected_key = "auto".into();
+        output.rows = (0..20)
+            .map(|i| OutputRow {
+                key: if i == 18 {
+                    "auto".into()
+                } else {
+                    format!("missing-{i}")
+                },
+                name: format!("Sink {i}"),
+                label: format!("Sink {i}"),
+                eligible: i != 17,
+                reason: String::new(),
+            })
+            .collect();
+        let mut host = HostState::new(runtime, None, "");
+        host.view.snapshot = Some(snapshot);
+        host.overlay_opacity = 1.;
+        host.started = true;
+        let now = Instant::now();
+        host.chrome
+            .reconcile(true, host.view.snapshot.as_deref(), now);
+        host.chrome.open_popup(Section::Preferences.invoker(), now);
+        let inspector = host.chrome.popup();
+        let mailbox = Rc::clone(&host.companion_paint);
+        let state = Rc::new(RefCell::new(host));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            CompanionView::new(Rc::clone(&state), mailbox, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(960.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let origin = cx.debug_bounds("ribbon-output").unwrap().center();
+        cx.simulate_mouse_down(origin, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(origin, MouseButton::Left, gpui::Modifiers::default());
+        let check = |cx: &mut VisualTestContext, index: usize| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let items = view.read(cx).focus_targets(cx);
+                assert_eq!(items.len(), 19);
+                assert!(
+                    items[index].handle.is_focused(window),
+                    "expected row {index}"
+                );
+            });
+        };
+        check(cx, 17);
+        assert_visible_in(cx, "top-selector-current", "top-selector-list");
+        for (key, index) in [
+            ("up", 16),
+            ("down", 17),
+            ("home", 0),
+            ("up", 18),
+            ("down", 0),
+            ("end", 18),
+            ("up", 17),
+        ] {
+            cx.simulate_keystrokes(key);
+            check(cx, index);
+        }
+        assert_visible_in(cx, "top-selector-current", "top-selector-list");
+        activate_with_enter(cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).top.as_ref().unwrap().audio.is_focused(window));
+        });
+        assert_eq!(state.borrow().chrome.popup(), inspector);
+        assert!(cx.debug_bounds("capture-menu-panel").is_some());
+        assert!(cx.debug_bounds("top-selector-popup").is_none());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn gpui_host_intervalle_minimal_volume_hover_drag_and_keyboard(cx: &mut TestAppContext) {
+        let mut runtime = RuntimeCoordinator::for_companion_view_test();
+        let snapshot = runtime.poll().ui_snapshot.unwrap();
+        assert!(snapshot.can_set_gain);
+        let mut host = HostState::new(runtime, None, "");
+        host.view.snapshot = Some(snapshot);
+        host.overlay_opacity = 1.;
+        host.started = true;
+        host.chrome
+            .reconcile(true, host.view.snapshot.as_deref(), Instant::now());
+        let mailbox = Rc::clone(&host.companion_paint);
+        let state = Rc::new(RefCell::new(host));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            CompanionView::new(Rc::clone(&state), mailbox, window, cx)
+        });
+        let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let modifiers = gpui::Modifiers::default();
+        let gain = || {
+            state
+                .borrow()
+                .view
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .live
+                .volume_percent
+        };
+        for width in [960., 480.] {
+            cx.simulate_resize(gpui::size(px(width), px(540.)));
+            draw(cx);
+            let mute = cx.debug_bounds(volume::MUTE_ID).unwrap();
+            let slider = cx.debug_bounds(volume::SLIDER_ID).unwrap();
+            let stats = cx.debug_bounds("bar-stats").unwrap();
+            assert!(cx.debug_bounds("volume-track").is_none());
+            cx.simulate_mouse_move(mute.center(), None, modifiers);
+            draw(cx);
+            assert!(cx.debug_bounds("volume-track").is_some());
+            cx.simulate_mouse_move(gpui::point(mute.right(), px(539.)), None, modifiers);
+            draw(cx);
+            assert!(cx.debug_bounds("volume-track").is_some());
+            assert_eq!(cx.debug_bounds("bar-stats"), Some(stats));
+            assert_eq!(cx.debug_bounds(volume::SLIDER_ID), Some(slider));
+            cx.simulate_mouse_down(slider.center(), MouseButton::Left, modifiers);
+            let outside = gpui::point(slider.right() + px(10.), px(470.));
+            cx.simulate_mouse_move(outside, Some(MouseButton::Left), modifiers);
+            draw(cx);
+            assert!(state.borrow().volume.drag_handle().get());
+            assert_eq!(gain(), 100, "drag beyond the end of the track");
+            assert!(cx.debug_bounds("volume-track").is_some());
+            cx.simulate_mouse_up(outside, MouseButton::Left, modifiers);
+            draw(cx);
+            assert!(!state.borrow().volume.drag_handle().get());
+            assert!(cx.debug_bounds("volume-track").is_none());
+        }
+
+        view.update_in(cx, |this, window, cx| {
+            let mute = focus_target(&this.volume_mute);
+            this.focus_target(&mute, true, window, cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("volume-track").is_some());
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        cx.update(|window, cx| assert!(view.read(cx).volume_slider.is_focused(window)));
+        assert!(cx.debug_bounds("volume-track").is_some());
+        cx.simulate_keystrokes("left");
+        draw(cx);
+        assert_eq!(gain(), 99);
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+        assert!(cx.debug_bounds("volume-track").is_none());
+        let output = cx.debug_bounds("ribbon-output").unwrap().center();
+        cx.simulate_click(output, modifiers);
+        draw(cx);
+        assert!(cx.debug_bounds("top-selector-popup").is_some());
+        let mute = cx.debug_bounds(volume::MUTE_ID).unwrap().center();
+        cx.simulate_mouse_move(mute, None, modifiers);
+        draw(cx);
+        assert!(cx.debug_bounds("volume-track").is_none());
+        assert!(cx.debug_bounds("bar-hint").is_none());
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(state.borrow().chrome.popup().is_none());
+        cx.update(|window, cx| {
+            assert!(view.read(cx).top.as_ref().unwrap().audio.is_focused(window))
+        });
+        cx.simulate_resize(gpui::size(px(1000.), px(540.)));
+        draw(cx);
+        assert!(cx.debug_bounds("volume-track").is_some());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn gpui_host_intervalle_bar_and_popup_bounds_and_keyboard_focus(cx: &mut TestAppContext) {
+        let mut runtime = RuntimeCoordinator::for_companion_view_test();
+        let mut snapshot = runtime.poll().ui_snapshot.expect("capture projection");
+        Rc::make_mut(&mut snapshot).live.source_label = "ShadowCast 3: ShadowCast 3".into();
+        Rc::make_mut(&mut snapshot).output.selected_label = "Output: Auto".into();
+        let mut host = HostState::new(runtime, None, "");
+        host.view.snapshot = Some(snapshot);
+        host.overlay_opacity = 1.;
+        host.started = true;
+        host.chrome
+            .reconcile(true, host.view.snapshot.as_deref(), Instant::now());
+        let mailbox = Rc::clone(&host.companion_paint);
+        let state = Rc::new(RefCell::new(host));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            CompanionView::new(Rc::clone(&state), mailbox, window, cx)
+        });
+        for width in [1261., 480., 960., 999., 1000., 1439., 1440., 2479.] {
+            cx.simulate_resize(gpui::size(px(width), px(600.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let bar = cx.debug_bounds("intervalle-bar").expect("visible bar");
+            assert_eq!(bar.top(), px(600. - BAR_HEIGHT));
+            assert_eq!(bar.left(), px(0.));
+            assert_eq!(bar.right(), px(width));
+            let settings = cx.debug_bounds("optionsTrigger").unwrap();
+            assert_eq!(settings.size.width > px(36.), width >= 1440., "{width}");
+            let source = cx.debug_bounds("ribbon-source").unwrap();
+            assert_eq!(source.size.width > px(36.), width >= 1000., "{width}");
+            if width == 1261. {
+                let capture = cx.debug_bounds("ribbon-frame-generation").unwrap();
+                let play = cx.debug_bounds("bar-play").unwrap();
+                assert!(play.left() - capture.right() >= px(100.));
+                cx.update(|window, _| {
+                    let name = "ShadowCast 3";
+                    let run = window.text_style().to_run(name.len());
+                    let measured =
+                        window
+                            .text_system()
+                            .shape_line(name.into(), px(13.), &[run], None);
+                    // Icon, chevron, two gaps, padding and borders.
+                    assert!(source.size.width >= measured.width() + px(56.));
+                    assert!(source.size.width <= measured.width() + px(65.));
+                });
+                for control in [source, settings] {
+                    cx.simulate_mouse_move(control.center(), None, gpui::Modifiers::default());
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    let hint = cx.debug_bounds("bar-hint").expect("label on hover");
+                    assert!(hint.bottom() < bar.top() && hint.right() < bar.right());
+                }
+                let mut host = state.borrow_mut();
+                let snapshot = Rc::make_mut(host.view.snapshot.as_mut().unwrap());
+                snapshot.live.source_label = "A very long device name ".repeat(20);
+                snapshot.output.selected_label = "A very long output name ".repeat(20);
+            } else if width == 480. {
+                cx.simulate_mouse_move(source.center(), None, gpui::Modifiers::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let hint = cx
+                    .debug_bounds("bar-hint")
+                    .expect("full name on icon hover");
+                assert!(hint.left() >= px(brume::WINDOW_MARGIN));
+                assert!(hint.right() <= bar.right() - px(brume::WINDOW_MARGIN));
+                assert!(hint.top() >= px(0.) && hint.bottom() < bar.top());
+            }
+            let mut last = bar.left();
+            for id in [
+                "ribbon-source",
+                "ribbon-resolution",
+                "ribbon-rate",
+                "ribbon-frame-generation",
+                "bar-play",
+                "ribbon-output",
+                volume::MUTE_ID,
+                volume::SLIDER_ID,
+                "bar-stats",
+                "optionsTrigger",
+                "ribbon-fullscreen",
+            ] {
+                let bounds = cx.debug_bounds(id).expect(id);
+                assert!(
+                    bounds.top() >= bar.top() && bounds.bottom() <= bar.bottom(),
+                    "{id}: {bounds:?}"
+                );
+                assert!(
+                    bounds.left() >= last && bounds.right() <= bar.right(),
+                    "{width} {id}: {bounds:?} after {last:?}"
+                );
+                assert!(bounds.size.width >= px(32.), "{id}: {bounds:?}");
+                last = bounds.right();
+            }
+        }
+        let click = |cx: &mut VisualTestContext, id| {
+            let at = cx.debug_bounds(id).expect(id).center();
+            cx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let hidden = state.borrow().view.stats_hidden;
+        click(cx, "bar-stats");
+        assert_eq!(state.borrow().view.stats_hidden, !hidden);
+        click(cx, "ribbon-output");
+        let choices = cx
+            .debug_bounds("top-selector-popup")
+            .expect("output selector");
+        assert_eq!(choices.bottom(), px(600. - BAR_HEIGHT - brume::GAP));
+        assert!(choices.right() <= px(2479. - brume::WINDOW_MARGIN));
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).top.as_ref().unwrap().audio.is_focused(window));
+        });
+        assert!(state.borrow().chrome.popup().is_none());
+        click(cx, "optionsTrigger");
+        assert_eq!(
+            state.borrow().chrome.popup().unwrap().invoker,
+            Section::Capture.invoker()
+        );
+        let panel = cx.debug_bounds("capture-menu-panel").expect("inspector");
+        assert_eq!(panel.right(), px(2479.));
+        assert_eq!(panel.top(), px(0.));
+        assert_eq!(panel.bottom(), px(600. - BAR_HEIGHT));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        {
+            let state = state.borrow();
+            let mailbox = state.companion_paint.borrow();
+            let paint = mailbox.as_ref().expect("inspector paint");
+            assert!(!paint.modal);
+            assert_eq!(paint.hits.len(), 2);
+            let strip = &paint.hits[1];
+            assert_eq!((strip.left, strip.right), (0., 2479.));
+            assert_eq!((strip.top, strip.bottom), (600. - BAR_HEIGHT, 600.));
+            let area = &paint.hits[0];
+            assert_eq!((area.left, area.right), (f32::from(panel.left()), 2479.));
+            assert_eq!((area.top, area.bottom), (0., 600. - BAR_HEIGHT));
+        }
+        let inspector = state.borrow().chrome.popup();
+        state.borrow_mut().fullscreen_restored = true;
+        click(cx, "ribbon-fullscreen");
+        assert!(
+            state.borrow().fullscreen_intent,
+            "first click must request fullscreen"
+        );
+        assert_eq!(state.borrow().chrome.popup(), inspector);
+        // Keep the list open across both breakpoints. The source width
+        // changes, so Resolution's anchor must follow the actual new cell.
+        click(cx, "ribbon-resolution");
+        for width in [1440., 1261., 999., 480., 960.] {
+            cx.simulate_resize(gpui::size(px(width), px(600.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let anchor = cx.debug_bounds("ribbon-resolution").unwrap();
+            let list = cx.debug_bounds("top-selector-popup").unwrap();
+            let margin = px(brume::WINDOW_MARGIN);
+            let left = anchor
+                .left()
+                .min(px(width) - margin - list.size.width)
+                .max(margin);
+            assert!(
+                (list.left() - left).abs() <= px(1.),
+                "{width}: {anchor:?} {list:?}"
+            );
+            assert!(list.bottom() <= px(600. - BAR_HEIGHT));
+            assert!(list.right() <= px(width) - margin);
+        }
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(state.borrow().chrome.popup(), inspector);
+        activate_with_enter(cx);
+        assert_eq!(
+            state.borrow().chrome.popup().unwrap().invoker,
+            top_chrome::SIZE_ID
+        );
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(state.borrow().chrome.popup(), inspector);
+        let panel = cx
+            .debug_bounds("capture-menu-panel")
+            .expect("inspector after resize");
+        assert_eq!(panel.right(), px(960.));
+        assert_eq!(
+            cx.debug_bounds("intervalle-bar").unwrap().bottom(),
+            px(600.)
+        );
+        click(cx, "bar-stats");
+        assert_eq!(state.borrow().view.stats_hidden, hidden);
+        assert_eq!(state.borrow().chrome.popup(), inspector);
+        click(cx, "ribbon-output");
+        assert!(cx.debug_bounds("top-selector-popup").is_some());
+        assert_eq!(cx.debug_bounds("capture-menu-panel"), Some(panel));
+        assert!(state.borrow().inspector_open());
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).top.as_ref().unwrap().audio.is_focused(window));
+        });
+        assert_eq!(state.borrow().chrome.popup(), inspector);
+        click(cx, "inputSize");
+        assert!(state.borrow().inspector_open());
+        assert!(cx.debug_bounds("top-selector-popup").is_some());
+        assert_eq!(cx.debug_bounds("capture-menu-panel"), Some(panel));
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let targets = view.read(cx).focus_targets(cx);
+            assert!(
+                targets
+                    .iter()
+                    .any(|target| target.handle.is_focused(window))
+            );
+        });
+        assert_eq!(state.borrow().chrome.popup(), inspector);
+        assert!(cx.debug_bounds("top-selector-popup").is_none());
+        // Enter must reopen the same inspector field, not a bar control or tab.
+        activate_with_enter(cx);
+        assert_eq!(
+            state.borrow().chrome.popup().unwrap().invoker,
+            top_chrome::SIZE_ID
+        );
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).options.is_focused(window));
+        });
+        assert!(state.borrow().chrome.popup().is_none());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn gpui_host_framegen_leaf_prioritizes_state_in_a_compact_sheet(cx: &mut TestAppContext) {
         let (runtime, cleanup) =
             crate::ui::runtime::CaptureRuntime::for_frame_generation_gpu_test();
@@ -1512,7 +2214,7 @@ mod interaction_tests {
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let bounds = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).expect(id);
             let panel = bounds(cx, "capture-menu-panel");
-            let back = bounds(cx, "menuBack");
+            let close = bounds(cx, "menuClose");
             let title = bounds(cx, "menuTitle");
             let version = bounds(cx, "menuVersion");
             let row = bounds(cx, "frameGenerationSelector");
@@ -1521,10 +2223,13 @@ mod interaction_tests {
             let performance = bounds(cx, "frameGenerationPerformance");
             let upscaling = bounds(cx, "frameGenerationUpscaling");
             let gpu = bounds(cx, "frameGenerationGpuSelector");
-            assert_eq!(panel.size.width, px(brume::MENU_WIDTH.min(width - 16.)));
-            assert_eq!(back.center().y, title.center().y);
-            assert_eq!(back.center().y, version.center().y);
-            assert!(back.right() < title.left() && title.right() < version.left());
+            assert_eq!(panel.size.width, px(panel_width(width)));
+            assert_eq!(panel.top(), px(0.));
+            assert_eq!(panel.right(), px(width));
+            assert_eq!(panel.bottom(), px(600. - BAR_HEIGHT));
+            assert!(title.right() < close.left());
+            assert!(close.bottom() < row.top());
+            assert!(version.top() >= bounds(cx, "frameGenerationViewport").bottom());
             assert!(title.bottom() < row.top() && row.bottom() <= status.top());
             assert!(
                 status.top() - row.bottom() <= px(6.),
@@ -1537,12 +2242,8 @@ mod interaction_tests {
                     && upscaling.bottom() < gpu.top(),
                 "all switches precede the hardware choice"
             );
-            assert_eq!(row.left(), back.left() + px(1.), "one card border");
-            let inset = f32::from(back.left() - panel.left()) / f32::from(panel.size.width);
-            assert!(
-                (0.031..0.038).contains(&inset),
-                "adaptive panel inset {inset}"
-            );
+            assert!(row.left() > panel.left() && row.right() < panel.right());
+            assert!(title.left() >= panel.left() && close.right() <= panel.right());
             assert!(status.right() < panel.right());
             assert!(effective.right() <= status.right());
         }
@@ -1578,9 +2279,8 @@ mod interaction_tests {
         cx.simulate_resize(size(px(1000.), px(850.)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let full_panel = cx.debug_bounds("capture-menu-panel").unwrap();
-        assert!(full_panel.size.width <= px(510.), "{full_panel:?}");
-        // This fixture includes a persistence warning above the ordinary groups.
-        assert!(full_panel.size.height <= px(670.), "{full_panel:?}");
+        assert_eq!(full_panel.size.width, px(panel_width(1000.)));
+        assert_eq!(full_panel.size.height, px(850. - BAR_HEIGHT));
         let full_bounds = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).expect(id);
         let stats = full_bounds(cx, preferences_page::STATS_ID);
         let logging = full_bounds(cx, preferences_page::LOGGING_ID);
@@ -1599,10 +2299,12 @@ mod interaction_tests {
             targets
         });
         let ids = [
-            "menuBack",
+            "menuTabPreferences",
+            "menuClose",
             preferences_page::STATS_ID,
             preferences_page::LOGGING_ID,
             preferences_page::UPDATE_CHECK_ID,
+            super::super::playback_menu::CHECK_UPDATES_ID,
             preferences_page::RESET_ID,
             preferences_page::DETAILS_ID,
         ];
@@ -1650,8 +2352,7 @@ mod interaction_tests {
             .clone();
         assert!(snapshot.selection.is_some());
         snapshot.can_edit_selection = true;
-        // The installation card puts the short GPU list's trigger high
-        // enough for a downward list; the 16-row device lists open upward.
+        // Include the optional installation card in the scrollable inspector.
         snapshot.frame_generation.install = RifeInstall::Available { error: None };
         snapshot.catalog.format_rows = (0..16)
             .map(|i| FormatRow {
@@ -1773,6 +2474,16 @@ mod interaction_tests {
                     cx.debug_bounds(id).expect("choice trigger"),
                 )
             };
+            if section == Section::FrameGeneration {
+                // Capture and frame generation now share one scrolling page.
+                cx.update(|window, cx| {
+                    let targets = view.read(cx).focus_targets(cx);
+                    let gpu = &targets[FIRST_FRAMEGEN + 2];
+                    top_chrome::apply_reveal(gpu);
+                    window.draw(cx).clear(cx);
+                });
+                assert_visible_in(cx, id, "frameGenerationViewport");
+            }
             let closed = bounds(cx);
             click(cx, closed.1.center());
             restore_fixture(cx);
@@ -1854,12 +2565,22 @@ mod interaction_tests {
                 cx.debug_bounds(list_id).is_some(),
                 "{id} opened by keyboard"
             );
-            let outside = if section == Section::Audio {
+            let hidden = state.borrow().view.stats_hidden;
+            assert!(!state.borrow().chrome.bar_available());
+            let outside = if section == Section::Capture {
+                cx.debug_bounds("bar-stats").unwrap().center()
+            } else if section == Section::Audio {
                 gpui::point(closed.0.right() - px(2.), closed.0.top() + px(2.))
             } else {
                 gpui::point(px(2.), px(2.))
             };
             click(cx, outside);
+            assert_eq!(
+                state.borrow().view.stats_hidden,
+                hidden,
+                "a list dismiss must not also activate the bar"
+            );
+            assert!(state.borrow().chrome.bar_available());
             assert_eq!(
                 state.borrow().chrome.popup(),
                 popup,
@@ -1919,7 +2640,10 @@ mod interaction_tests {
             assert!(backdrop(), "a placed list needs the native backdrop");
 
             // Scroll the Audio page, not the floating list.
-            let position = gpui::point(panel.left() + px(2.), panel.center().y);
+            let viewport = cx
+                .debug_bounds("inspectorViewport")
+                .expect("audio scroll viewport");
+            let position = gpui::point(viewport.left() + px(2.), viewport.center().y);
             assert!(panel.contains(&position) && !list.contains(&position));
             cx.simulate_event(gpui::ScrollEvent {
                 position,
@@ -1934,7 +2658,7 @@ mod interaction_tests {
                 .debug_bounds("audioOutputSelector")
                 .expect("output trigger");
             assert!(
-                trigger.top() >= panel.bottom(),
+                trigger.top() >= viewport.bottom(),
                 "the trigger must be fully clipped"
             );
             assert!(cx.debug_bounds("audioOutputChoices").is_none());
@@ -1987,6 +2711,10 @@ mod interaction_tests {
 
         // With only the Settings panel left, an outside press must not be
         // consumed by a vanished list.
+        // At 360 px the panel covers the entire width. Restore a video area
+        // before testing an outside press; the bar is not a backdrop.
+        cx.simulate_resize(gpui::size(px(740.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         click(cx, gpui::point(px(2.), px(2.)));
         assert!(state.borrow().chrome.popup().is_none());
 
@@ -1997,6 +2725,10 @@ mod interaction_tests {
         cleanup(runtime);
     }
 
+    // Active tab, Close, Refresh, three input controls and format precede
+    // the frame-generation controls in a verified capture.
+    const FIRST_FRAMEGEN: usize = 7;
+
     fn framegen_gpu_menu() -> (
         HostState,
         impl FnOnce(&mut crate::ui::runtime::CaptureRuntime),
@@ -2004,12 +2736,11 @@ mod interaction_tests {
         let (runtime, cleanup) =
             crate::ui::runtime::CaptureRuntime::for_frame_generation_gpu_test();
         let mut runtime = RuntimeCoordinator::Capture(runtime);
-        let snapshot = runtime
-            .poll()
-            .ui_snapshot
-            .expect("verified capture projection");
+        // Populate session actions too, so selecting a GPU changes only the
+        // frame-generation controls in the inspector's Tab order.
+        let initial = runtime.poll();
         let mut host = HostState::new(runtime, None, "");
-        host.view.snapshot = Some(snapshot);
+        host.consume(initial);
         host.overlay_opacity = 1.;
         host.started = true;
         host.chrome
@@ -2036,9 +2767,12 @@ mod interaction_tests {
         let (performance, upscaling) = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let targets = view.read(cx).focus_targets(cx);
-            targets[0].handle.focus(window, cx);
+            targets[FIRST_FRAMEGEN - 1].handle.focus(window, cx);
             window.draw(cx).clear(cx);
-            (targets[1].handle.clone(), targets[2].handle.clone())
+            (
+                targets[FIRST_FRAMEGEN].handle.clone(),
+                targets[FIRST_FRAMEGEN + 1].handle.clone(),
+            )
         });
         let check = |cx: &mut VisualTestContext, focus: &FocusHandle, fast: bool, upscale: bool| {
             cx.update(|window, cx| {
@@ -2058,11 +2792,22 @@ mod interaction_tests {
             assert_eq!(snapshot.frame_generation.performance, fast);
             assert_eq!(snapshot.frame_generation.upscaling, upscale);
             drop(host);
-            assert_visible_in(cx, "frameGenerationNote", "frameGenerationViewport");
-            assert_visible_in(cx, "frameGenerationUpscaling", "frameGenerationViewport");
+            assert!(
+                cx.debug_bounds("frameGenerationNote").is_none(),
+                "latency note is shown only when 2× is requested"
+            );
+            assert_visible_in(
+                cx,
+                if focus == &upscaling {
+                    "frameGenerationUpscaling"
+                } else {
+                    "frameGenerationPerformance"
+                },
+                "frameGenerationViewport",
+            );
             let warning = cx.debug_bounds("frameGenerationPerformanceWarning");
             assert_eq!(warning.is_some(), fast);
-            if fast {
+            if fast && focus == &upscaling {
                 assert_visible_in(
                     cx,
                     "frameGenerationPerformanceWarning",
@@ -2085,8 +2830,14 @@ mod interaction_tests {
         check(cx, &performance, false, true);
         activate_with_enter(cx);
         check(cx, &performance, true, true);
+        // The extra performance warning can push the next row below the fold.
+        cx.simulate_keystrokes("tab");
+        check(cx, &upscaling, true, true);
         click(cx, "frameGenerationUpscaling");
         check(cx, &upscaling, true, false);
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_visible_in(cx, "frameGenerationPerformance", "frameGenerationViewport");
         click(cx, "frameGenerationPerformance");
         check(cx, &performance, false, false);
 
@@ -2105,21 +2856,23 @@ mod interaction_tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             CompanionView::new(Rc::clone(&state), mailbox, window, cx)
         });
-        // Two GPU rows don't fit in the nested list viewport at this height.
-        cx.simulate_resize(gpui::size(px(480.), px(140.)));
-        let (performance, upscaling, gpu_trigger) = cx.update(|window, cx| {
+        // The short inspector scrolls independently of its GPU list.
+        cx.simulate_resize(gpui::size(px(480.), px(540.)));
+        let (performance, upscaling, gpu_trigger, closed_count) = cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let targets = view.read(cx).focus_targets(cx);
-            let [back, performance, upscaling, gpu_trigger] = targets.as_slice() else {
-                panic!("expected Back, Performance, Upscaling and Vulkan GPU targets");
+            let [before, performance, upscaling, gpu_trigger, ..] = &targets[FIRST_FRAMEGEN - 1..]
+            else {
+                panic!("expected Performance, Upscaling and Vulkan GPU targets");
             };
             assert!(gpu_trigger.handle.is_rendered(window));
-            back.handle.focus(window, cx);
+            before.handle.focus(window, cx);
             window.draw(cx).clear(cx);
             (
                 performance.handle.clone(),
                 upscaling.handle.clone(),
                 gpu_trigger.handle.clone(),
+                targets.len(),
             )
         });
 
@@ -2150,9 +2903,9 @@ mod interaction_tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             let targets = view.read(cx).focus_targets(cx);
-            assert_eq!(targets.len(), 6);
+            assert_eq!(targets.len(), closed_count + 2);
             assert!(gpu_trigger.is_focused(window));
-            assert!(targets[5].handle.is_rendered(window));
+            assert!(targets[FIRST_FRAMEGEN + 4].handle.is_rendered(window));
         });
         #[cfg(debug_assertions)]
         assert_visible_in(cx, "frameGenerationGpuSelector", "frameGenerationViewport");
@@ -2160,7 +2913,11 @@ mod interaction_tests {
         cx.simulate_keystrokes("tab tab");
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert!(view.read(cx).focus_targets(cx)[5].handle.is_focused(window));
+            assert!(
+                view.read(cx).focus_targets(cx)[FIRST_FRAMEGEN + 4]
+                    .handle
+                    .is_focused(window)
+            );
         });
         #[cfg(debug_assertions)]
         {
@@ -2174,7 +2931,7 @@ mod interaction_tests {
             window.draw(cx).clear(cx);
             // Selecting a GPU enables the 2x switch, which joins the Tab chain.
             let targets = view.read(cx).focus_targets(cx);
-            assert_eq!(targets.len(), 5);
+            assert_eq!(targets.len(), closed_count + 1);
             assert!(gpu_trigger.is_focused(window));
             let state = state.borrow();
             assert_eq!(state.chrome.popup(), Some(popup));
@@ -2197,13 +2954,13 @@ mod interaction_tests {
         activate_with_enter(cx);
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert_eq!(view.read(cx).focus_targets(cx).len(), 7);
+            assert_eq!(view.read(cx).focus_targets(cx).len(), closed_count + 3);
         });
         cx.simulate_keystrokes("escape");
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(gpu_trigger.is_focused(window));
-            assert_eq!(view.read(cx).focus_targets(cx).len(), 5);
+            assert_eq!(view.read(cx).focus_targets(cx).len(), closed_count + 1);
             assert_eq!(state.borrow().chrome.popup(), Some(popup));
         });
         cx.simulate_keystrokes("escape");
@@ -2263,14 +3020,13 @@ mod interaction_tests {
             let targets = view.read(cx).focus_targets(cx);
             let index = if ribbon {
                 assert!(targets.len() >= 6, "expected all six ribbon controls");
-                4
+                3
             } else {
-                assert_eq!(
-                    targets.len(),
-                    5,
-                    "expected Back, three switches and Vulkan GPU"
+                assert!(
+                    targets.len() >= FIRST_FRAMEGEN + 4,
+                    "expected three switches and Vulkan GPU"
                 );
-                1
+                FIRST_FRAMEGEN
             };
             targets[index - 1].handle.focus(window, cx);
             window.draw(cx).clear(cx);
@@ -2301,10 +3057,13 @@ mod interaction_tests {
             );
             assert!(!snapshot.frame_generation.performance_enabled);
             if !ribbon {
-                assert_eq!(
-                    view.read(cx).focus_targets(cx).len(),
-                    1,
-                    "only Back remains available during reopen"
+                let targets = view.read(cx).focus_targets(cx);
+                assert!(
+                    targets.len() >= 2,
+                    "tab and close remain available during reopen"
+                );
+                assert!(
+                    targets[0].handle.is_rendered(window) && targets[1].handle.is_rendered(window)
                 );
             }
             assert!(

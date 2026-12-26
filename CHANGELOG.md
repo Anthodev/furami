@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- feat(ui): add the adaptive Intervalle toolbar and docked settings inspector
 - test(gpui): stabilize capture format dropdown fixture
 - chore(release): bump version to 2.7.5 and update changelog
 

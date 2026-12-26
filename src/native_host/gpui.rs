@@ -9,6 +9,7 @@ mod device_settings;
 mod frame_generation;
 mod hyprland;
 mod idle_inhibitor;
+mod intervalle_layout;
 mod log_folder;
 mod playback_menu;
 mod preferences_page;
@@ -55,6 +56,7 @@ use self::{
     chrome::ChromeState,
     companion_view::{CompanionPaint, CompanionView, PaintContent},
     hyprland::BlurOutcome,
+    intervalle_layout::Viewport,
     x11::{CompanionFacts, CompanionGeometry, FocusTarget},
 };
 
@@ -251,7 +253,7 @@ struct HostState {
     last_attempt: Option<AttemptId>,
     last_retired_xid: u32,
     view: ViewState,
-    layout: Option<Layout>,
+    viewport: Option<Viewport>,
     bounds_changed: bool,
     fullscreen_restored: bool,
     fullscreen_pending: Option<PendingFullscreen>,
@@ -354,7 +356,7 @@ impl HostState {
             last_attempt: None,
             last_retired_xid: 0,
             view: ViewState::default(),
-            layout: None,
+            viewport: None,
             bounds_changed: false,
             fullscreen_restored: false,
             fullscreen_pending: None,
@@ -562,10 +564,14 @@ impl HostState {
         }
     }
 
+    fn inspector_open(&self) -> bool {
+        matches!(self.runtime, RuntimeCoordinator::Capture(_)) && self.chrome.inspector().is_some()
+    }
+
     fn create_surface(&mut self) -> Result<SurfaceToken, x11::Error> {
-        let extent = self.x11().extent()?;
-        let layout = Layout::new(extent, self.scale)?
+        let client = Layout::new(self.x11().extent()?, self.scale)?
             .ok_or(x11::Error::Geometry("empty initial video geometry"))?;
+        let viewport = Viewport::new(client, self.scale, self.inspector_open());
         let xid = self.x11().allocate()?;
         let lease = self.lease.as_mut().expect("reserved lease");
         lease.xid = Some(X11WindowId::new(u64::from(xid)).expect("allocated XID is nonzero"));
@@ -573,15 +579,15 @@ impl HostState {
             generation: Generation::new(lease.attempt.get()).expect("attempt is nonzero"),
             xid: lease.xid.expect("allocated XID"),
         };
-        if let Err(error) = self.x11().create(xid, extent) {
+        if let Err(error) = self.x11().create(xid, viewport.video.extent) {
             if error.is_rejected() {
                 self.lease.as_mut().expect("reserved lease").xid = None;
             }
             return Err(error);
         }
-        self.x11().apply_layout(xid, layout)?;
-        self.lease.as_mut().expect("reserved lease").layout = Some(layout);
-        self.layout = Some(layout);
+        self.x11().apply_layout(xid, viewport.video)?;
+        self.lease.as_mut().expect("reserved lease").layout = Some(viewport.video);
+        self.viewport = Some(viewport);
         self.redraw = true;
         self.update_mapping()?;
         self.x11().verify_parent(xid)?;
@@ -605,56 +611,55 @@ impl HostState {
     }
 
     fn resize(&mut self, geometry_changed: bool, scale: f32) -> Result<(), x11::Error> {
-        if !geometry_changed && self.scale == scale {
-            return Ok(());
-        }
         if self.scale != scale {
             self.x11().set_minimum_scale(scale)?;
         }
         let extent = if geometry_changed {
             self.x11().extent()?
-        } else if let Some(layout) = self.layout {
-            layout.extent
+        } else if let Some(viewport) = self.viewport {
+            viewport.client.extent
         } else {
             return Ok(());
         };
-        let Some(layout) = Layout::new(extent, scale)? else {
+        let Some(client) = Layout::new(extent, scale)? else {
             return Ok(());
         };
-        let mut applied = false;
+        let viewport = Viewport::new(client, scale, self.inspector_open());
+        if self.viewport == Some(viewport) && self.scale == scale {
+            return Ok(());
+        }
         if let Some(lease) = &mut self.lease
             && !lease.poisoned
             && let Some(xid) = lease.xid
-            && lease.layout != Some(layout)
+            && lease.layout != Some(viewport.video)
         {
             self.x11
                 .as_ref()
                 .expect("X11 connection before retirement")
-                .apply_layout(xid.get(), layout)?;
-            lease.layout = Some(layout);
-            applied = true;
+                .apply_layout(xid.get(), viewport.video)?;
+            lease.layout = Some(viewport.video);
         }
-        let changed = self.scale != scale || self.layout != Some(layout);
         self.scale = scale;
-        self.layout = Some(layout);
-        self.redraw |= changed;
-        if applied || changed {
-            self.log_layout();
-        }
+        self.viewport = Some(viewport);
+        self.redraw = true;
+        self.log_layout();
         Ok(())
     }
 
     fn log_layout(&self) {
         if let Some(lease) = &self.lease
             && let Some(layout) = lease.layout
+            && let Some(viewport) = self.viewport
         {
             tracing::info!(
                 event_code = "gpui_layout",
                 generation = lease.attempt.get(),
                 root = self.root,
                 host = self.xid().unwrap_or_default(),
-                root_width = layout.extent.0,
-                root_height = layout.extent.1,
+                root_width = viewport.client.extent.0,
+                root_height = viewport.client.extent.1,
+                video_width = layout.extent.0,
+                video_height = layout.extent.1,
                 dpr = f64::from(self.scale),
                 mapped = lease.mapped,
             );
@@ -1444,6 +1449,7 @@ impl HostState {
         if !self.root_lost
             && !self.control_lost
             && !self.quit_authorized
+            && (geometry_changed || self.scale != scale)
             && let Err(error) = self.resize(geometry_changed, scale)
         {
             self.report_x11_error("layout-failed", &error);
@@ -1475,6 +1481,12 @@ impl HostState {
             }
         };
         if self.quit_authorized {
+            return (false, None);
+        }
+        // Popup changes need no ConfigureNotify. Use the cached client after
+        // focus loss and mandatory decisions have reconciled the inspector.
+        if let Err(error) = self.resize(false, self.scale) {
+            self.report_x11_error("layout-failed", &error);
             return (false, None);
         }
         self.top_refresh_tick();
@@ -1800,7 +1812,10 @@ impl Render for HostView {
                                 if state.accepts_input() {
                                     let now = Instant::now();
                                     if matches!(state.runtime, RuntimeCoordinator::Capture(_)) {
-                                        state.open_capture_menu(settings_menu::Section::Index, now);
+                                        state.open_capture_menu(
+                                            settings_menu::Section::Capture,
+                                            now,
+                                        );
                                         state.keyboard_popup_focus = state.chrome.popup();
                                     } else {
                                         state.chrome.open_popup(controls::OPTIONS_ID, now);
@@ -1851,7 +1866,6 @@ impl Render for HostView {
             .justify_center()
             .gap_3()
             .p_4()
-            .bg(brume::WINDOW)
             .text_color(brume::FOREGROUND);
         if let Some(
             identity @ (decisions::Identity::SaveFailure | decisions::Identity::DurabilityWarning),
@@ -1883,6 +1897,15 @@ impl Render for HostView {
                 );
             }
         } else if !state.video_mapped() {
+            if let Some(viewport) = state.viewport
+                && viewport.video != viewport.client
+            {
+                let (width, height) = viewport.video.extent;
+                panel = panel
+                    .w(px(f32::from(width) / state.scale))
+                    .h(px(f32::from(height) / state.scale))
+                    .overflow_hidden();
+            }
             let snapshot = view.snapshot.as_deref();
             let qualification =
                 snapshot.is_some_and(|data| data.session_kind == SessionKind::QualificationVideo);
@@ -1897,7 +1920,7 @@ impl Render for HostView {
                 (
                     "Capture disconnected",
                     if evidence.is_empty() {
-                        "Use Options to reconnect a source."
+                        "Open Settings to reconnect a source."
                     } else {
                         evidence
                     },
@@ -1927,10 +1950,7 @@ impl Render for HostView {
             {
                 (data.product_phase.as_str(), "")
             } else {
-                (
-                    "No capture selected",
-                    "Choose a source in Options: capture opens immediately.",
-                )
+                ("No capture selected", "Choose a source to open capture.")
             };
             panel = panel
                 .child(controls::label(
@@ -1942,7 +1962,7 @@ impl Render for HostView {
                     panel.child(view.diagnostic.clone())
                 });
         }
-        input.child(panel)
+        input.bg(brume::WINDOW).child(panel)
     }
 }
 
@@ -2279,6 +2299,51 @@ fn xcb_id(window: &Window) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "gpui-tests")]
+    #[test]
+    fn gpui_host_intervalle_reflows_without_native_resize_and_restores_on_focus_loss() {
+        use crate::ui::runtime::CaptureRuntime;
+        use settings_menu::Section;
+
+        let (runtime, cleanup) = CaptureRuntime::for_frame_generation_gpu_test();
+        let mut host = HostState::new(RuntimeCoordinator::Capture(runtime), None, "");
+        let now = Instant::now();
+        host.chrome.reconcile(true, None, now);
+        let scale = 1.25;
+        let client = Layout::new((1200, 751), scale).unwrap().unwrap();
+        host.scale = scale;
+        host.viewport = Some(Viewport::new(client, scale, false));
+        // No X11 connection: every transition must use the cached full client.
+        let refresh = |host: &mut HostState| {
+            host.resize(false, scale).unwrap();
+            let viewport = host.viewport.unwrap();
+            assert_eq!(viewport.client, client);
+            viewport.video.extent
+        };
+        assert_eq!(refresh(&mut host), client.extent);
+        host.chrome.open_popup(Section::Capture.invoker(), now);
+        assert_eq!(refresh(&mut host), (720, 688));
+        host.redraw = false;
+        host.chrome.open_popup(Section::Audio.invoker(), now);
+        assert_eq!(refresh(&mut host), (720, 688));
+        assert!(!host.redraw);
+        let popup = host.chrome.popup().unwrap();
+        host.chrome.dismiss(popup, now);
+        assert_eq!(refresh(&mut host), client.extent);
+        host.chrome.open_popup(Section::Preferences.invoker(), now);
+        assert_eq!(refresh(&mut host), (720, 688));
+        host.chrome.reconcile(false, None, now);
+        assert_eq!(refresh(&mut host), client.extent);
+        host.chrome.reconcile(true, None, now);
+        host.chrome.open_popup(controls::OPTIONS_ID, now);
+        assert_eq!(refresh(&mut host), client.extent);
+
+        let RuntimeCoordinator::Capture(runtime) = &mut host.runtime else {
+            unreachable!()
+        };
+        cleanup(runtime);
+    }
 
     #[test]
     fn gpui_host_cannot_replay_a_retired_generation() {

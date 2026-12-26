@@ -142,24 +142,6 @@ pub(super) fn label(text: impl Into<SharedString>, variant: LabelVariant) -> Div
         .child(text)
 }
 
-/// Compact uppercase caption: the first group hugs its heading, with a
-/// little more separation between subsequent groups.
-pub(super) fn group_label(text: impl Into<SharedString>, first: bool) -> Div {
-    div()
-        .text_size(px(11.))
-        .line_height(px(16.))
-        .font_weight(brume::FONT_WEIGHT_STRONG)
-        .text_color(brume::TERTIARY)
-        .mx(px(2.))
-        .mt(px(if first {
-            brume::GAP_SMALL
-        } else {
-            brume::MENU_GROUP_GAP
-        }))
-        .mb(px(brume::MENU_ITEM_GAP))
-        .child(text.into())
-}
-
 /// Full-width structured navigation row; fills and interaction are owned
 /// by the button so disabled and focus treatment remain consistent.
 pub(super) fn menu_row(button: Stateful<Div>) -> Stateful<Div> {
@@ -173,13 +155,6 @@ pub(super) fn menu_row(button: Stateful<Div>) -> Stateful<Div> {
         .text_size(px(15.))
 }
 
-/// Trailing affordance for a button that opens another page, not an action.
-pub(super) fn navigation_chevron() -> impl IntoElement {
-    div()
-        .flex_none()
-        .children(brume::icon("chevron-right").map(|icon| glyph(icon, 14., brume::TERTIARY)))
-}
-
 /// Inset, non-interactive surface for status, empty and diagnostic content.
 pub(super) fn status_card() -> Div {
     div()
@@ -190,23 +165,6 @@ pub(super) fn status_card() -> Div {
         .bg(brume::CONTROL)
         .px(px(brume::EDGE))
         .py(px(brume::GAP_SMALL))
-}
-
-/// A separate zone for destructive actions, not a row in the ordinary stack.
-pub(super) fn danger_zone(caption: &'static str) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .mt(px(brume::MENU_GROUP_GAP))
-        .pt(px(2.))
-        .pb(px(brume::MENU_ROW_INSET))
-        .px(px(brume::MENU_ROW_INSET))
-        .border_1()
-        .border_color(brume::DANGER_BORDER)
-        .rounded(px(12.))
-        .bg(brume::DANGER_SURFACE)
-        .child(group_label(caption, true).text_color(brume::DANGER_CAPTION))
 }
 
 pub(super) fn status_note(text: impl Into<SharedString>) -> Div {
@@ -390,7 +348,7 @@ fn hit_layer(regions: &HitRegions) -> impl IntoElement {
 }
 
 /// Wire pointer/keyboard click and the AT-SPI `Click` action to one dispatch.
-fn with_activation(element: Stateful<Div>, activate: Activate) -> Stateful<Div> {
+pub(super) fn with_activation(element: Stateful<Div>, activate: Activate) -> Stateful<Div> {
     let pointer = activate.clone();
     let accessibility = activate;
     element

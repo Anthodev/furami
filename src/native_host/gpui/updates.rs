@@ -640,28 +640,30 @@ mod tests {
     fn gpui_host_update_menu_and_narrow_notice_are_offline_and_preserve_focus(
         cx: &mut gpui::TestAppContext,
     ) {
-        use gpui::{
-            KeyUpEvent, Keystroke, Modifiers, PlatformInput, VisualTestContext, point, size,
-        };
+        use gpui::{KeyUpEvent, Keystroke, Modifiers, PlatformInput, VisualTestContext, size};
 
         use crate::native_host::gpui::playback_menu;
 
         let (state, cx) = update_window(cx);
         cx.simulate_resize(size(px(320.), px(480.)));
-        let options = cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let viewport = window.viewport_size();
-            point(
-                viewport.width - px(brume::WINDOW_MARGIN + brume::EDGE),
-                viewport.height - px(brume::WINDOW_MARGIN + brume::CONTROL_HEIGHT / 2.),
-            )
-        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
         let paint = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
-        let menu_request = |cx: &mut VisualTestContext| {
-            cx.simulate_click(options, Modifiers::default());
+        let show_preferences = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("escape");
             paint(cx);
+            let prefs = cx.debug_bounds("menuTabPreferences").unwrap().center();
+            cx.simulate_click(prefs, Modifiers::default());
+            paint(cx);
+        };
+        let menu_request = |cx: &mut VisualTestContext| {
+            show_preferences(cx);
             // In a narrow window the available release can push Check below the fold.
-            cx.simulate_keystrokes("shift-tab");
+            let offered = cx.debug_bounds(playback_menu::UPDATE_RELEASE_ID).is_some();
+            for _ in 0..(5 + usize::from(offered)) {
+                cx.simulate_keystrokes("tab");
+                paint(cx);
+            }
             paint(cx);
             let check = cx
                 .debug_bounds(playback_menu::CHECK_UPDATES_ID)
@@ -709,6 +711,9 @@ mod tests {
         let before = state.borrow().overlay_epoch;
         let options_focus = cx.update(|window, cx| window.focused(cx));
         cx.simulate_keystrokes("tab");
+        let fullscreen_focus = cx.update(|window, cx| window.focused(cx));
+        assert_ne!(fullscreen_focus, options_focus);
+        cx.simulate_keystrokes("tab");
         let release_focus = cx.update(|window, cx| window.focused(cx));
         assert_ne!(release_focus, options_focus);
         cx.simulate_keystrokes("tab");
@@ -747,7 +752,7 @@ mod tests {
             assert_eq!(release.size.width, check.size.width);
             assert_eq!(check.top() - release.bottom(), px(brume::MENU_ITEM_GAP));
         };
-        cx.simulate_click(options, Modifiers::default());
+        show_preferences(cx);
         paint(cx);
         assert_recall(cx);
         cx.simulate_keystrokes("escape");
@@ -765,7 +770,7 @@ mod tests {
         );
         assert_eq!(cx.update(|window, cx| window.focused(cx)), focus);
         assert!(state.borrow().updates.offer().is_some());
-        cx.simulate_click(options, Modifiers::default());
+        show_preferences(cx);
         paint(cx);
         assert_recall(cx);
         cx.simulate_keystrokes("escape");
@@ -788,11 +793,9 @@ mod tests {
     #[gpui::test]
     fn gpui_host_update_card_is_one_browser_action_in_the_tab_order(cx: &mut gpui::TestAppContext) {
         use crate::native_host::gpui::playback_menu::{
-            CHECK_UPDATES_ID, CLOSE_ID, SETTINGS_ID, UPDATE_HINT_ID, UPDATE_RELEASE_ID,
+            CHECK_UPDATES_ID, UPDATE_HINT_ID, UPDATE_RELEASE_ID,
         };
-        use gpui::{
-            KeyUpEvent, Keystroke, Modifiers, PlatformInput, VisualTestContext, point, size,
-        };
+        use gpui::{KeyUpEvent, Keystroke, Modifiers, PlatformInput, VisualTestContext, size};
 
         let (state, cx) = update_window(cx);
         let paint = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -818,24 +821,25 @@ mod tests {
         };
         let assert_visible = |cx: &mut VisualTestContext, id: &'static str| {
             let item = cx.debug_bounds(id).expect("focused control");
-            let viewport = cx
-                .debug_bounds("playbackMenuViewport")
-                .expect("root viewport");
+            let viewport = cx.debug_bounds("inspectorViewport").expect("root viewport");
             assert!(
                 item.top() >= viewport.top() && item.bottom() <= viewport.bottom(),
                 "{id}: {item:?} clipped by {viewport:?}"
             );
         };
-        cx.simulate_resize(size(px(480.), px(160.)));
+        cx.simulate_resize(size(px(480.), px(420.)));
         paint(cx);
-        let options = point(
-            px(480. - brume::WINDOW_MARGIN - brume::EDGE),
-            px(160. - brume::WINDOW_MARGIN - brume::CONTROL_HEIGHT / 2.),
-        );
+        let options = cx.debug_bounds("optionsTrigger").unwrap().center();
         cx.simulate_click(options, Modifiers::default());
         paint(cx);
+        let prefs = cx.debug_bounds("menuTabPreferences").unwrap().center();
+        cx.simulate_click(prefs, Modifiers::default());
+        paint(cx);
         assert!(cx.debug_bounds(UPDATE_RELEASE_ID).is_none());
-        cx.simulate_keystrokes("shift-tab");
+        for _ in 0..5 {
+            cx.simulate_keystrokes("tab");
+            paint(cx);
+        }
         paint(cx);
         assert_visible(cx, CHECK_UPDATES_ID);
         let check = cx.update(|window, cx| window.focused(cx).unwrap());
@@ -854,7 +858,8 @@ mod tests {
         cx.simulate_click(hint.center(), Modifiers::default());
         assert_opened();
 
-        for id in [SETTINGS_ID, CLOSE_ID] {
+        use crate::native_host::gpui::preferences_page::{LOGGING_ID, UPDATE_CHECK_ID};
+        for id in [UPDATE_CHECK_ID, LOGGING_ID] {
             cx.simulate_keystrokes("shift-tab");
             paint(cx);
             assert_visible(cx, id);

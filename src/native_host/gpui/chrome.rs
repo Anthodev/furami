@@ -5,7 +5,7 @@ use super::brume::{FADE_DURATION, fade_out_cubic};
 use crate::ui::projection::Snapshot;
 use gpui::{Pixels, Point};
 
-const IDLE: Duration = Duration::from_secs(5);
+const IDLE: Duration = Duration::from_millis(2600);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Mandatory {
@@ -61,9 +61,13 @@ pub(super) struct ChromeState {
     mandatory: Mandatory,
     pointer: Option<Point<Pixels>>,
     pressed: bool,
+    bar_hovered: bool,
     keyboard_focus: bool,
     update_notice: bool,
     popup: Option<Popup>,
+    // A shared selector can temporarily own input above a still-mounted inspector.
+    selector_parent: Option<Popup>,
+    choice_open: bool,
     next_epoch: u64,
 }
 
@@ -77,9 +81,12 @@ impl Default for ChromeState {
             mandatory: Mandatory::None,
             pointer: None,
             pressed: false,
+            bar_hovered: false,
             keyboard_focus: false,
             update_notice: false,
             popup: None,
+            selector_parent: None,
+            choice_open: false,
             next_epoch: 0,
         }
     }
@@ -89,6 +96,7 @@ impl ChromeState {
     fn holds(&self) -> bool {
         !self.auto_hide
             || self.pressed
+            || self.bar_hovered
             || self.keyboard_focus
             || self.update_notice
             || self.popup.is_some()
@@ -138,8 +146,11 @@ impl ChromeState {
             self.reveal = None;
             self.pointer = None;
             self.pressed = false;
+            self.bar_hovered = false;
             self.keyboard_focus = false;
             self.popup = None;
+            self.selector_parent = None;
+            self.choice_open = false;
         } else if reveal {
             self.reveal(now);
         } else {
@@ -175,6 +186,13 @@ impl ChromeState {
         }
     }
 
+    pub(super) fn bar_hover(&mut self, hovered: bool, now: Instant) {
+        if self.available && self.bar_hovered != hovered {
+            self.bar_hovered = hovered;
+            self.reconcile_holds(now);
+        }
+    }
+
     pub(super) fn press(&mut self, pressed: bool, now: Instant) {
         if self.available && self.pressed != pressed {
             self.pressed = pressed;
@@ -206,8 +224,30 @@ impl ChromeState {
         self.popup
     }
 
+    pub(super) fn inspector(&self) -> Option<Popup> {
+        self.selector_parent
+            .or(self.popup)
+            .filter(|popup| super::settings_menu::Section::from_popup(*popup).is_some())
+    }
+
+    pub(super) fn bar_available(&self) -> bool {
+        !self.choice_open && self.popup == self.inspector()
+    }
+
+    pub(super) fn set_choice_open(&mut self, open: bool) {
+        self.choice_open = open;
+    }
+
+    pub(super) fn open_selector(&mut self, invoker: &'static str, now: Instant) {
+        let parent = self.inspector();
+        self.open_popup(invoker, now);
+        self.selector_parent = parent;
+    }
+
     pub(super) fn open_popup(&mut self, invoker: &'static str, now: Instant) {
         if self.available {
+            self.selector_parent = None;
+            self.choice_open = false;
             self.next_epoch += 1;
             self.popup = Some(Popup {
                 epoch: self.next_epoch,
@@ -221,7 +261,8 @@ impl ChromeState {
         if self.popup != Some(rendered) {
             return false;
         }
-        self.popup = None;
+        self.popup = self.selector_parent.take();
+        self.choice_open = false;
         self.reconcile_holds(now);
         true
     }
@@ -309,6 +350,38 @@ mod tests {
             unreachable!()
         };
         cleanup(runtime);
+    }
+
+    #[test]
+    fn gpui_host_intervalle_hides_the_entire_chrome_after_inactivity() {
+        let start = Instant::now();
+        let mut chrome = ChromeState {
+            available: true,
+            auto_hide: true,
+            ..ChromeState::default()
+        };
+        chrome.pointer(point(px(50.), px(150.)), start);
+        assert_eq!(chrome.opacity(start + Duration::from_millis(2400)), 1.);
+        assert_eq!(
+            chrome.opacity(start + Duration::from_millis(2600) + FADE_DURATION),
+            0.
+        );
+    }
+
+    #[test]
+    fn gpui_host_intervalle_bar_hover_holds_until_pointer_leaves() {
+        let start = Instant::now();
+        let mut chrome = ChromeState {
+            available: true,
+            auto_hide: true,
+            ..Default::default()
+        };
+        chrome.pointer(point(px(10.), px(510.)), start);
+        chrome.bar_hover(true, start);
+        let later = start + IDLE * 2;
+        assert_eq!(chrome.opacity(later), 1.);
+        chrome.bar_hover(false, later);
+        assert_eq!(chrome.opacity(later + IDLE + FADE_DURATION), 0.);
     }
 
     #[test]

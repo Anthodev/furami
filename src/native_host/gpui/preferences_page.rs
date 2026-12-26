@@ -1,7 +1,7 @@
-//! Brume Preferences settings body for the GPUI frontend.
+//! Preferences tab of the native inspector.
 //!
-//! The page holds the immediate playback preferences (show stream statistics,
-//! diagnostic logging), the saved-file reset intent, and a local
+//! The page holds playback preferences, diagnostic logging, update checks,
+//! the saved-file reset intent, and a local
 //! never-persisted "Technical details" disclosure. Persistence attention stays
 //! outside the disclosure: a refusal, pending legacy migration, write
 //! durability problem or startup restoration fault must be visible whatever
@@ -49,8 +49,10 @@ use crate::ui::projection::Snapshot;
 use super::{
     HostState, brume,
     chrome::Popup,
-    companion_view::{CompanionView, PanelBounds, measure_panel},
+    companion_view::CompanionView,
     controls::{self, Activate, Activation, HitRegions},
+    playback_menu::{self, MenuGroup, PlaybackMenu},
+    settings_menu::{ControlFocus, leaf_caption, section_divider},
     top_chrome::FocusTarget,
 };
 
@@ -68,9 +70,8 @@ pub(super) const PATH_ID: &str = "preferencesPath";
 pub(super) const IMMEDIATE_ID: &str = "preferencesImmediate";
 
 const LOGGING_NOTE: &str =
-    "Write diagnostic logs and technical terminal output. Existing logs are kept when disabled.";
-const UPDATE_CHECK_NOTE: &str =
-    "Checks GitHub once at launch. You can still check manually from the main menu.";
+    "Write diagnostic logs and terminal output. Turning this off keeps existing logs.";
+const UPDATE_CHECK_NOTE: &str = "Checks GitHub once when Furami starts.";
 const RESET_NOTE: &str = "Clears saved source profiles and the last source. Keeps global preferences and the current capture.";
 const DETAILS_LABEL: &str = "Technical details";
 
@@ -252,30 +253,6 @@ impl HostState {
     }
 }
 
-/// Actual control bounds, rather than a child index: the attention card
-/// can appear above the toggles, and Reset is nested in its own zone.
-struct ControlFocus {
-    handle: FocusHandle,
-    bounds: PanelBounds,
-}
-
-impl ControlFocus {
-    fn new(cx: &mut Context<CompanionView>) -> Self {
-        Self {
-            handle: cx.focus_handle(),
-            bounds: PanelBounds::default(),
-        }
-    }
-
-    fn target(&self, scroll: &ScrollHandle) -> FocusTarget {
-        FocusTarget::scroll_control(&self.handle, scroll, &self.bounds)
-    }
-
-    fn measure(&self) -> impl IntoElement + use<> {
-        measure_panel(Rc::clone(&self.bounds))
-    }
-}
-
 /// Fixed focus handles plus the local disclosure bit owned by the parent
 /// view, so repaints keep one GPUI focus node per control.
 pub(super) struct PreferencesPage {
@@ -320,7 +297,11 @@ impl PreferencesPage {
 
     /// The page's Tab chain in paint order, skipping disabled controls. The
     /// disclosure itself is never disabled.
-    pub(super) fn focus_targets(&self, state: &HostState) -> Vec<FocusTarget> {
+    pub(super) fn focus_targets(
+        &self,
+        state: &HostState,
+        playback: &PlaybackMenu,
+    ) -> Vec<FocusTarget> {
         let model = PreferencesModel::from_host(state, self.expanded.get());
         let mut targets = Vec::new();
         if model.stats_enabled {
@@ -329,9 +310,11 @@ impl PreferencesPage {
         if model.logging_enabled_control {
             targets.push(self.logging.target(&self.scroll));
         }
+        targets.extend(playback.focus_targets(state, MenuGroup::Application, &self.scroll));
         if model.update_check_enabled {
             targets.push(self.update_check.target(&self.scroll));
         }
+        targets.extend(playback.focus_targets(state, MenuGroup::Update, &self.scroll));
         if model.reset_enabled {
             targets.push(self.reset.target(&self.scroll));
         }
@@ -346,9 +329,11 @@ impl PreferencesPage {
 /// panel; this function never maps, positions or focuses a window.
 pub(super) fn paint(
     page: &PreferencesPage,
+    playback: &mut PlaybackMenu,
     state: &Rc<RefCell<HostState>>,
     popup: Popup,
     regions: &HitRegions,
+    window: &mut Window,
     cx: &mut Context<CompanionView>,
 ) -> Stateful<Div> {
     if page.surface.replace(Some(popup)) != Some(popup) {
@@ -399,6 +384,9 @@ pub(super) fn paint(
         .then(|| preferences_activation(state, weak.clone(), popup, Intent::RequestReset));
     let details_activate = disclosure_activation(state, weak, popup, Rc::clone(&page.expanded));
 
+    playback.reveal_update(&state.borrow(), page.scroll(), window, cx);
+    let logs = playback_menu::paint(playback, state, popup, MenuGroup::Application, regions, cx);
+    let updates = playback_menu::paint(playback, state, popup, MenuGroup::Update, regions, cx);
     let mut body = div()
         .id(ROOT_ID)
         .accessibility_id(ROOT_ID)
@@ -423,7 +411,7 @@ pub(super) fn paint(
     }
 
     body = body
-        .child(controls::group_label("DISPLAY", true))
+        .child(leaf_caption("Display").mt(px(16.)).mb(px(6.)))
         .child(
             toggle(
                 STATS_ID,
@@ -436,7 +424,12 @@ pub(super) fn paint(
             )
             .child(page.stats.measure()),
         )
-        .child(controls::group_label("DIAGNOSTICS", false))
+        .child(
+            section_divider()
+                .mt(px(12.))
+                .pb(px(2.))
+                .child(leaf_caption("Diagnostics")),
+        )
         .child(
             toggle(
                 LOGGING_ID,
@@ -449,7 +442,13 @@ pub(super) fn paint(
             )
             .child(page.logging.measure()),
         )
-        .child(controls::group_label("UPDATES", false))
+        .child(logs)
+        .child(
+            section_divider()
+                .mt(px(12.))
+                .pb(px(2.))
+                .child(leaf_caption("Updates")),
+        )
         .child(
             toggle(
                 UPDATE_CHECK_ID,
@@ -462,8 +461,10 @@ pub(super) fn paint(
             )
             .child(page.update_check.measure()),
         )
+        .child(updates)
         .child(
-            controls::danger_zone("SAVED SETTINGS")
+            section_divider()
+                .mt(px(14.))
                 .child(
                     note_label(RESET_NOTE, Tone::Note)
                         .w_full()
@@ -472,7 +473,7 @@ pub(super) fn paint(
                 .child(
                     controls::danger_button(
                         RESET_ID,
-                        "Reset saved file…",
+                        "Reset Settings…",
                         None,
                         model.reset_enabled,
                         regions,
@@ -582,16 +583,11 @@ fn toggle(
         .flex()
         .items_start()
         .gap(px(brume::MENU_ROW_INSET))
-        .px(px(brume::MENU_ROW_INSET))
-        .py(px(brume::MENU_CARD_PAD_Y))
+        .px(px(4.))
+        .py(px(6.))
         .border_1()
-        .border_color(brume::DIVIDER)
-        .rounded(px(brume::RADIUS_SURFACE))
-        .bg(if enabled {
-            brume::CONTROL
-        } else {
-            brume::DISABLED_FILL
-        })
+        .border_color(gpui::transparent_black())
+        .rounded(px(7.))
         .role(Role::CheckBox)
         .aria_label(label_text)
         .when_some(description, |row, text| row.aria_description(text))
@@ -670,8 +666,7 @@ fn disclosure_button(
             .gap(px(brume::GAP_SMALL))
             .rounded(px(brume::RADIUS_SURFACE))
             .border_1()
-            .border_color(brume::DIVIDER)
-            .bg(brume::CONTROL)
+            .border_color(gpui::transparent_black())
             .text_size(px(15.))
             .text_color(brume::FOREGROUND)
             .role(Role::Button)

@@ -1,4 +1,4 @@
-//! Brume design tokens for the GPUI frontend.
+//! Intervalle design tokens for the GPUI frontend.
 //!
 //! The structured-list palette is shared by the ribbon, menus and selectors.
 //! Keep the accent for interaction and selected/on states; surface edges,
@@ -36,23 +36,23 @@ const fn rgba(hex: u32, alpha: f32) -> Rgba {
 }
 
 // ── Structured-list swatches ────────────────────────────────────────────
-pub(super) const BASE: Rgba = color(0x26273f);
-pub(super) const MANTLE: Rgba = color(0x1e1f35);
-pub(super) const SURFACE0: Rgba = color(0x2c2e49);
-pub(super) const SURFACE1: Rgba = color(0x33354f);
+pub(super) const BASE: Rgba = color(0x1c1e30);
+pub(super) const MANTLE: Rgba = color(0x23263a);
+pub(super) const SURFACE0: Rgba = color(0x282b42);
+pub(super) const SURFACE1: Rgba = color(0x373c5c);
 pub(super) const SURFACE2: Rgba = color(0x4a4d6e);
 pub(super) const OVERLAY1: Rgba = color(0x9799bb);
 /// Variant 1's tertiary ink for metadata, captions, and disclosure arrows.
-pub(super) const TERTIARY: Rgba = color(0x8a8db0);
+pub(super) const TERTIARY: Rgba = color(0x989bc0);
 pub(super) const MENU_ICON: Rgba = color(0xb8c0e0);
 pub(super) const MENU_FOCUS: Rgba = color(0x93b4ff);
 pub(super) const BACK_BORDER: Rgba = color(0x434663);
-pub(super) const TEXT: Rgba = color(0xeceefc);
-pub(super) const SUBTEXT1: Rgba = color(0xa9abc6);
-pub(super) const BLUE: Rgba = color(0x7d9bff);
+pub(super) const TEXT: Rgba = color(0xf0f1ff);
+pub(super) const SUBTEXT1: Rgba = color(0xb7bddc);
+pub(super) const BLUE: Rgba = color(0xa9beff);
 pub(super) const RED: Rgba = color(0xff9d9d);
-pub(super) const PLAYBACK_ACTIVE: Rgba = color(0x7ee2a8);
-pub(super) const PLAYBACK_PAUSED: Rgba = color(0xffcf7d);
+pub(super) const PLAYBACK_ACTIVE: Rgba = color(0x78ebc4);
+pub(super) const PLAYBACK_PAUSED: Rgba = color(0xffce82);
 
 // ── Role aliases (stable names consumed by the controls) ───────────────────
 // Panel edges and row outlines have separate roles. `MATTE` is also the ink
@@ -63,7 +63,7 @@ pub(super) const SURFACE: Rgba = SURFACE0;
 pub(super) const FOREGROUND: Rgba = TEXT;
 pub(super) const SECONDARY: Rgba = SUBTEXT1;
 pub(super) const ACCENT: Rgba = BLUE;
-pub(super) const SEPARATOR: Rgba = color(0x41435f);
+pub(super) const SEPARATOR: Rgba = color(0x44495e);
 /// Semantic error status (Catppuccin red).
 pub(super) const ERROR: Rgba = RED;
 
@@ -82,12 +82,16 @@ pub(super) const DISABLED_FILL: Rgba = CONTROL_PRESSED;
 pub(super) const DISABLED_TEXT: Rgba = OVERLAY1;
 /// `separator` at 75 % opacity.
 pub(super) const DIVIDER: Rgba = color(0x3b3d5e);
-pub(super) const RIBBON_SEPARATOR: Rgba = DIVIDER;
+pub(super) const BAR_EDGE: Rgba = color(0x34374e);
+pub(super) const BAR_SELECTED: Rgba = color(0x354064);
+pub(super) const PLAY: Rgba = color(0xff996d);
+pub(super) const PLAY_HOVER: Rgba = color(0xffb18f);
+pub(super) const PLAY_INK: Rgba = color(0x341607);
 /// Ring of an enabled, unselected choice: a functional affordance, not a
 /// decorative divider. Kept at >= 3:1 against every adjacent fill (panel
 /// gradient ends, `CONTROL`, `CONTROL_HOVER`, `CONTROL_PRESSED`) — see the
 /// palette contrast test. `DIVIDER` keeps its decorative role unchanged.
-pub(super) const UNSELECTED_CHOICE_RING: Rgba = color(0x8486a8);
+pub(super) const UNSELECTED_CHOICE_RING: Rgba = color(0x9399bd);
 /// Black at 28 % opacity.
 pub(super) const SHADOW: Rgba = rgba(0x000000, 0.28);
 /// Stronger wash for a destructive action inside the tinted zone.
@@ -181,7 +185,50 @@ pub(super) struct Icon {
     pub(super) bytes: &'static [u8],
 }
 
-const ICONS: [(&str, Icon); 25] = [
+const ICONS: [(&str, Icon); 31] = [
+    // Intervalle glyphs are independent of the Tabler set used by other surfaces.
+    (
+        "intervalle-source",
+        Icon {
+            path: "icons/intervalle-source.svg",
+            bytes: include_bytes!("../../../assets/icons/intervalle-source.svg"),
+        },
+    ),
+    (
+        "intervalle-frames",
+        Icon {
+            path: "icons/intervalle-frames.svg",
+            bytes: include_bytes!("../../../assets/icons/intervalle-frames.svg"),
+        },
+    ),
+    (
+        "intervalle-panel",
+        Icon {
+            path: "icons/intervalle-panel.svg",
+            bytes: include_bytes!("../../../assets/icons/intervalle-panel.svg"),
+        },
+    ),
+    (
+        "intervalle-play",
+        Icon {
+            path: "icons/intervalle-play.svg",
+            bytes: include_bytes!("../../../assets/icons/intervalle-play.svg"),
+        },
+    ),
+    (
+        "intervalle-pause",
+        Icon {
+            path: "icons/intervalle-pause.svg",
+            bytes: include_bytes!("../../../assets/icons/intervalle-pause.svg"),
+        },
+    ),
+    (
+        "intervalle-stats",
+        Icon {
+            path: "icons/intervalle-stats.svg",
+            bytes: include_bytes!("../../../assets/icons/intervalle-stats.svg"),
+        },
+    ),
     (
         "arrow-left",
         Icon {
@@ -399,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn icons_are_the_bundled_tabler_svgs() {
+    fn icons_are_bundled_svg_glyphs_with_unique_paths() {
         let mut paths = std::collections::HashSet::new();
         for (name, icon) in super::ICONS {
             let text = std::str::from_utf8(icon.bytes).expect("icon is UTF-8");
@@ -425,15 +472,15 @@ mod tests {
     }
 
     #[test]
-    fn navigation_palette_matches_the_validated_structured_list() {
+    fn navigation_palette_matches_intervalle() {
         use super::{ACCENT, CONTROL, CONTROL_HOVER, FOREGROUND, MENU_SURFACE, SEPARATOR, color};
 
-        assert_eq!(MENU_SURFACE, color(0x26273f));
-        assert_eq!(SEPARATOR, color(0x41435f));
-        assert_eq!(CONTROL, color(0x2c2e49));
-        assert_eq!(CONTROL_HOVER, color(0x33354f));
-        assert_eq!(FOREGROUND, color(0xeceefc));
-        assert_eq!(ACCENT, color(0x7d9bff));
+        assert_eq!(MENU_SURFACE, color(0x1c1e30));
+        assert_eq!(SEPARATOR, color(0x44495e));
+        assert_eq!(CONTROL, color(0x282b42));
+        assert_eq!(CONTROL_HOVER, color(0x373c5c));
+        assert_eq!(FOREGROUND, color(0xf0f1ff));
+        assert_eq!(ACCENT, color(0xa9beff));
     }
 
     #[test]

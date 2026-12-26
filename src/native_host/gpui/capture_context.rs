@@ -1,8 +1,7 @@
 //! Capture session context and stream statistics for the GPUI frontend.
 //!
 //! Diagnostics, intent errors, settings and audio-output notices stay beside
-//! the bottom-left statistics. Capture recovery paints separately below the
-//! ribbon when the projection reports a real incident.
+//! the statistics above the bar. Capture recovery appears at the top left.
 //!
 //! Independence rules:
 //!
@@ -26,10 +25,9 @@
 //!
 //! - `CaptureContext::new()` owns only the per-candidate focus handles.
 //! - [`targets`] contributes the enabled recovery buttons to the companion's
-//!   Tab chain; the companion appends them between the top ribbon and the
-//!   bottom tool.
+//!   Tab chain, after the controls in the bar.
 //! - [`paint`] renders the block; the companion calls it inside the root view
-//!   only while chrome is painted, after the top chrome and volume rail.
+//!   only while chrome is painted, after the bar.
 //! - `stats_hidden` is the host's published preference fact (`UiUpdate`), not
 //!   something this module polls or persists.
 
@@ -47,12 +45,10 @@ use super::{
     HostState, brume,
     companion_view::CompanionView,
     controls::{Activate, Activation, HitRegions},
-    top_chrome::{FocusTarget, below_ribbon},
+    intervalle_layout::BAR_HEIGHT,
+    top_chrome::FocusTarget,
 };
 
-/// Width reserved on the right for the bottom Options trigger: one 48 px hit
-/// target plus the shared gap.
-const RIGHT_RESERVE: f32 = brume::HIT_TARGET + brume::GAP;
 /// Recovery button label and accessible name.
 const RECONNECT_LABEL: &str = "Reconnect";
 const RECONNECT_ACCESSIBLE: &str = "Reconnect this source";
@@ -341,8 +337,8 @@ pub(super) fn paint(
         .when(!children.is_empty(), |root| {
             root.child(debug_selector(
                 column()
-                    .bottom(px(margin))
-                    .w(px((width - RIGHT_RESERVE).max(1.)))
+                    .bottom(px(BAR_HEIGHT + margin))
+                    .w(px(width))
                     .children(children),
                 "capture-context-bottom-left",
             ))
@@ -350,7 +346,7 @@ pub(super) fn paint(
         .when(!recovery.is_empty(), |root| {
             root.child(debug_selector(
                 column()
-                    .top(px(below_ribbon()))
+                    .top(px(margin))
                     .w(incident_width(window.viewport_size().width))
                     .p(px(brume::EDGE))
                     .rounded(px(brume::RADIUS_SURFACE))
@@ -377,7 +373,7 @@ fn debug_selector(element: Div, _selector: &'static str) -> Div {
 }
 
 fn incident_width(viewport_width: gpui::Pixels) -> gpui::Pixels {
-    let reserved = 2. * brume::WINDOW_MARGIN + brume::VOLUME_WIDTH + brume::GAP;
+    let reserved = 2. * brume::WINDOW_MARGIN;
     (viewport_width - px(reserved)).max(px(1.))
 }
 
@@ -744,12 +740,12 @@ mod tests {
     use crate::ui::projection::{Rate, Size};
 
     #[test]
-    fn gpui_host_recovery_panel_leaves_the_volume_column_clear_at_minimum_width() {
+    fn gpui_host_recovery_panel_stays_within_the_minimum_width() {
         let viewport = px(480.);
         let window_margin = px(brume::WINDOW_MARGIN);
-        let volume_left = viewport - window_margin - px(brume::VOLUME_WIDTH);
+
         let recovery_right = window_margin + incident_width(viewport);
-        assert_eq!(recovery_right + px(brume::GAP), volume_left);
+        assert_eq!(recovery_right, viewport - window_margin);
     }
 
     #[test]
@@ -1086,8 +1082,8 @@ mod layout_tests {
             .debug_bounds("capture-context-bottom-left")
             .expect("statistics column painted");
         assert!(
-            (bounds.bottom() - (viewport.height - margin)).abs() < px(1.),
-            "statistics column bottom {:?} is not the viewport bottom {:?} minus margin {:?} (bounds {:?})",
+            (bounds.bottom() - (viewport.height - margin - px(BAR_HEIGHT))).abs() < px(1.),
+            "statistics column bottom {:?} is not above the bar at viewport bottom {:?} minus margin {:?} (bounds {:?})",
             bounds.bottom(),
             viewport.height,
             margin,
@@ -1180,7 +1176,7 @@ mod layout_tests {
     }
 
     #[gpui::test]
-    fn gpui_host_capture_context_pins_recovery_below_the_ribbon(cx: &mut TestAppContext) {
+    fn gpui_host_capture_context_pins_recovery_to_the_top_left(cx: &mut TestAppContext) {
         let state = host_with(|snapshot| {
             snapshot.product_phase = "Disconnected".into();
             snapshot.recovery.stage = "Source lost".into();
@@ -1203,10 +1199,10 @@ mod layout_tests {
             .debug_bounds("capture-context-recovery")
             .expect("recovery column painted");
         assert!(
-            (bounds.top() - px(below_ribbon())).abs() < px(1.),
-            "recovery column top {:?} is not below the ribbon {:?} (bounds {:?})",
+            (bounds.top() - margin).abs() < px(1.),
+            "recovery column top {:?} does not respect the margin {:?} (bounds {:?})",
             bounds.top(),
-            below_ribbon(),
+            brume::WINDOW_MARGIN,
             bounds
         );
         assert!(

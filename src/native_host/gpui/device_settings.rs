@@ -1,8 +1,8 @@
-//! Capture-format and audio settings bodies for the GPUI frontend.
+//! Video Input and Audio controls for the native inspector.
 //!
-//! This module owns only those two page bodies: the shared Back/title/version
-//! header, the settings index, the surrounding popup shell, its placement and
-//! its two-second catalog refresh cadence belong to the parent.
+//! The parent owns tab navigation, the scroll viewport, popup placement and
+//! the two-second catalog refresh. Source, size and rate open the bar's
+//! existing selectors; Format and audio choices stay inside the inspector.
 //!
 //! Both pages apply their complete selections immediately; there is no local
 //! draft and no Apply button. Identity rules:
@@ -46,8 +46,10 @@ use super::{
     chrome::Popup,
     companion_view::{CompanionView, PanelBounds, measure_panel},
     controls::{self, Activate, Activation, HitRegions},
-    settings_menu::{choice_overlay::ChoiceOverlay, leaf_caption, leaf_card},
-    top_chrome::FocusTarget,
+    settings_menu::{
+        ControlFocus, choice_overlay::ChoiceOverlay, leaf_caption, leaf_card, section_divider,
+    },
+    top_chrome::{FocusTarget, SelectorKind},
 };
 
 /// Stable element identities.
@@ -85,7 +87,13 @@ pub(super) enum Page {
 /// Which page dropdown is currently expanded. At most one at a time, and only
 /// on the page that owns it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Choice {
+pub(super) enum Disclosure {
+    Device(Choice),
+    Gpu,
+}
+pub(super) type OpenChoice = Rc<Cell<Option<Disclosure>>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Choice {
     CaptureFormat,
     AudioInput,
     AudioOutput,
@@ -124,12 +132,13 @@ enum Intent {
 /// nodes (keyed by opaque row key) and the opened-dropdown identity. The open
 /// cell is shared with activation closures so a selection closes its own list.
 pub(super) struct DeviceSettings {
-    open: Rc<Cell<Option<Choice>>>,
-    capture_refresh: FocusHandle,
+    pub(super) open: OpenChoice,
+    video_inputs: [ControlFocus; 3],
+    capture_refresh: ControlFocus,
     capture_format: FocusHandle,
-    audio_enabled: FocusHandle,
+    audio_enabled: ControlFocus,
     audio_input: FocusHandle,
-    audio_refresh: FocusHandle,
+    audio_refresh: ControlFocus,
     audio_output: FocusHandle,
     audio_mute: FocusHandle,
     audio_mute_bounds: PanelBounds,
@@ -148,11 +157,12 @@ impl DeviceSettings {
     pub(super) fn new(cx: &mut Context<CompanionView>) -> Self {
         Self {
             open: Rc::default(),
-            capture_refresh: cx.focus_handle(),
+            video_inputs: std::array::from_fn(|_| ControlFocus::new(cx)),
+            capture_refresh: ControlFocus::new(cx),
             capture_format: cx.focus_handle(),
-            audio_enabled: cx.focus_handle(),
+            audio_enabled: ControlFocus::new(cx),
             audio_input: cx.focus_handle(),
-            audio_refresh: cx.focus_handle(),
+            audio_refresh: ControlFocus::new(cx),
             audio_output: cx.focus_handle(),
             audio_mute: cx.focus_handle(),
             audio_mute_bounds: Rc::default(),
@@ -184,7 +194,7 @@ impl DeviceSettings {
     }
 
     fn is_open(&self, choice: Choice) -> bool {
-        self.open.get() == Some(choice)
+        self.open.get() == Some(Disclosure::Device(choice))
     }
 
     fn collapse_when_unplaced(&self) -> impl FnOnce() + use<> {
@@ -237,7 +247,11 @@ impl DeviceSettings {
     }
 
     pub(super) fn take_choice_focus(&self) -> Option<FocusTarget> {
-        self.open.take().map(|choice| self.trigger_target(choice))
+        let Some(Disclosure::Device(choice)) = self.open.get() else {
+            return None;
+        };
+        self.open.set(None);
+        Some(self.trigger_target(choice))
     }
 
     /// Collapse any expanded dropdown. The parent calls this when the owning
@@ -470,7 +484,7 @@ fn intent_activation(
     host: Rc<RefCell<HostState>>,
     view: WeakEntity<CompanionView>,
     popup: Popup,
-    open: Rc<Cell<Option<Choice>>>,
+    open: OpenChoice,
     close: Option<(Choice, FocusHandle)>,
     intent: Intent,
 ) -> Activate {
@@ -480,7 +494,7 @@ fn intent_activation(
             return;
         }
         if let Some((choice, trigger)) = &close {
-            if open.get() == Some(*choice) {
+            if open.get() == Some(Disclosure::Device(*choice)) {
                 open.set(None);
             }
             trigger.focus(window, cx);
@@ -495,7 +509,7 @@ fn trigger_activation(
     host: Rc<RefCell<HostState>>,
     view: WeakEntity<CompanionView>,
     popup: Popup,
-    open: Rc<Cell<Option<Choice>>>,
+    open: OpenChoice,
     choice: Choice,
     refresh_on_open: bool,
 ) -> Activate {
@@ -504,7 +518,7 @@ fn trigger_activation(
         if !accepts_settings(&state, popup) {
             return;
         }
-        if open.get() == Some(choice) {
+        if open.get() == Some(Disclosure::Device(choice)) {
             open.set(None);
         } else {
             let closing = state
@@ -512,7 +526,7 @@ fn trigger_activation(
                 .snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.closing);
-            open.set(Some(choice));
+            open.set(Some(Disclosure::Device(choice)));
             if refresh_on_open && !closing {
                 let update = state.runtime.refresh_catalogs();
                 state.consume(update);
@@ -582,8 +596,14 @@ pub(super) fn focus_targets(
     match page {
         Page::Capture => {
             if !snapshot.catalog.busy && !closing {
-                targets.push(FocusTarget::plain(&settings.capture_refresh));
+                targets.push(settings.capture_refresh.target(settings.page_scroll(page)));
             }
+            targets.extend(
+                settings
+                    .video_inputs
+                    .iter()
+                    .map(|control| control.target(settings.page_scroll(page))),
+            );
             if capture_editable(snapshot) {
                 targets.push(settings.trigger_target(Choice::CaptureFormat));
                 if settings.is_open(Choice::CaptureFormat) {
@@ -607,7 +627,7 @@ pub(super) fn focus_targets(
         Page::Audio => {
             let editable = capture_editable(snapshot);
             if editable {
-                targets.push(FocusTarget::plain(&settings.audio_enabled));
+                targets.push(settings.audio_enabled.target(settings.page_scroll(page)));
                 targets.push(settings.trigger_target(Choice::AudioInput));
                 if settings.is_open(Choice::AudioInput) {
                     for (index, row) in snapshot
@@ -622,7 +642,7 @@ pub(super) fn focus_targets(
                 }
             }
             if !snapshot.catalog.busy && !closing {
-                targets.push(FocusTarget::plain(&settings.audio_refresh));
+                targets.push(settings.audio_refresh.target(settings.page_scroll(page)));
             }
             targets.push(settings.trigger_target(Choice::AudioOutput));
             if settings.is_open(Choice::AudioOutput) {
@@ -683,7 +703,7 @@ fn paint_capture(
     // A page switch cannot leave another page's list expanded.
     if matches!(
         settings.open.get(),
-        Some(Choice::AudioInput | Choice::AudioOutput)
+        Some(Disclosure::Device(Choice::AudioInput | Choice::AudioOutput))
     ) {
         settings.open.set(None);
     }
@@ -722,18 +742,25 @@ fn paint_capture(
         .w_full()
         .flex()
         .items_center()
-        .child(leaf_caption("INPUT FORMAT").flex_1())
+        .child(
+            leaf_caption("Video Input")
+                .id("videoInput")
+                .role(Role::Heading)
+                .debug_selector(|| "videoInput".to_owned())
+                .flex_1(),
+        )
         .child(
             icon_button(
                 CAPTURE_REFRESH_ID,
                 "refresh",
                 REFRESH_LABEL,
                 refreshable,
-                &settings.capture_refresh,
+                &settings.capture_refresh.handle,
                 regions,
                 refresh_activate,
             )
-            .h(px(26.)),
+            .h(px(26.))
+            .child(settings.capture_refresh.measure()),
         );
 
     let selected_key = snapshot
@@ -771,7 +798,62 @@ fn paint_capture(
     )
     .child(settings.measure_trigger(Choice::CaptureFormat));
 
+    let selection = snapshot.selection.as_ref();
+    let source = selection
+        .map(|s| s.source_label.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Choose source".into());
+    let size = selection
+        .and_then(|s| s.size)
+        .map(|size| format!("{} × {}", size.width, size.height))
+        .unwrap_or_else(|| "—".into());
+    let rate = selection
+        .and_then(|s| s.rate.as_ref())
+        .map(|r| controls::rate_fps(&r.text))
+        .unwrap_or_else(|| "—".into());
     let mut body = leaf_card().child(caption_row);
+    // Source, size and rate share the bar's editors and their token guards.
+    // Replace the popup, never layer a second selector over Settings.
+    for ((id, label, kind, value), control) in [
+        ("inputSource", "Capture card", SelectorKind::Source, source),
+        ("inputSize", "Resolution", SelectorKind::Size, size),
+        ("inputRate", "Input framerate", SelectorKind::Rate, rate),
+    ]
+    .into_iter()
+    .zip(&settings.video_inputs)
+    {
+        let view = weak.clone();
+        let host = Rc::clone(host);
+        let origin = control.target(settings.page_scroll(Page::Capture));
+        let activate: Activate = Rc::new(move |source, window, cx| {
+            let _ = view.update(cx, |view, cx| {
+                let mut state = host.borrow_mut();
+                if !accepts_settings(&state, popup) || !state.open_top_selector(kind) {
+                    return;
+                }
+                if let Some(selector) = state.chrome.popup() {
+                    view.remember_selector_origin(selector, origin.clone());
+                }
+                state.focus_intent |= source == Activation::Accessibility;
+                drop(state);
+                view.focus_selector(source != Activation::Pointer, window, cx);
+                cx.notify();
+            });
+        });
+        body = body.child(
+            choice_trigger(
+                id,
+                label,
+                value,
+                true,
+                false,
+                &control.handle,
+                regions,
+                Some(activate),
+            )
+            .child(control.measure()),
+        );
+    }
     let format_trigger = format_trigger.when(open, |trigger| {
         let list = choice_list(
             snapshot
@@ -820,7 +902,9 @@ fn paint_capture(
                 .w_full(),
         );
     }
-    body.child(label(CAPTURE_NOTE, LabelVariant::Note).w_full())
+    body.when(!editable || display == FORMAT_UNAVAILABLE, |body| {
+        body.child(label(CAPTURE_NOTE, LabelVariant::Note).w_full())
+    })
 }
 
 fn paint_audio(
@@ -903,10 +987,11 @@ fn paint_audio(
         "Capture audio from the source",
         checked,
         editable,
-        &settings.audio_enabled,
+        &settings.audio_enabled.handle,
         regions,
         enabled_activate,
-    );
+    )
+    .child(settings.audio_enabled.measure());
 
     let input_selected = snapshot
         .selection
@@ -933,7 +1018,7 @@ fn paint_audio(
     );
     let input_trigger = choice_trigger(
         AUDIO_INPUT_ID,
-        "Captured audio input",
+        "Capture input",
         input_display.to_owned(),
         editable,
         input_open,
@@ -982,15 +1067,18 @@ fn paint_audio(
         .items_center()
         .gap(px(brume::GAP_SMALL))
         .child(div().flex_1().min_w(px(0.)).child(input_trigger))
-        .child(icon_button(
-            AUDIO_REFRESH_ID,
-            "refresh",
-            REFRESH_LABEL,
-            refreshable,
-            &settings.audio_refresh,
-            regions,
-            refresh_activate,
-        ));
+        .child(
+            icon_button(
+                AUDIO_REFRESH_ID,
+                "refresh",
+                REFRESH_LABEL,
+                refreshable,
+                &settings.audio_refresh.handle,
+                regions,
+                refresh_activate,
+            )
+            .child(settings.audio_refresh.measure()),
+        );
 
     let selected = snapshot.selection.as_ref();
     let missing = selected.is_some_and(missing_input_note);
@@ -1023,7 +1111,7 @@ fn paint_audio(
     );
     let output_trigger = choice_trigger(
         AUDIO_OUTPUT_ID,
-        "Playback audio output",
+        "Playback output",
         output_display.to_owned(),
         true,
         output_open,
@@ -1121,13 +1209,13 @@ fn paint_audio(
     )
     .debug_selector(|| LEGACY_AUDIO_ID.to_owned())
     .child(measure_panel(Rc::clone(&settings.audio_legacy_bounds)));
-    let backend = leaf_card()
-        .child(leaf_caption("AUDIO BACKEND"))
+    let backend = section_divider()
+        .child(leaf_caption("Audio Engine"))
         .child(legacy_toggle)
         .child(label(LEGACY_AUDIO_NOTE, LabelVariant::Note));
 
     let capture = leaf_card()
-        .child(leaf_caption("CAPTURED AUDIO"))
+        .child(leaf_caption("Capture"))
         .child(capture_toggle)
         .when(missing, |body| {
             body.child(label(MISSING_INPUT_NOTE, LabelVariant::Note).id(AUDIO_MISSING_INPUT_ID))
@@ -1137,8 +1225,8 @@ fn paint_audio(
             body.child(label(&text, LabelVariant::Note).id(AUDIO_RETAINED_ID))
         })
         .child(status_block(status_lines, AUDIO_CAPTURE_STATUS_ID));
-    let output = leaf_card()
-        .child(leaf_caption("PLAYBACK OUTPUT"))
+    let output = section_divider()
+        .child(leaf_caption("Playback"))
         .child(output_trigger)
         .child(mute)
         .when(!output_status.is_empty(), |body| {
@@ -1150,7 +1238,6 @@ fn paint_audio(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(brume::MENU_GROUP_GAP))
         .child(capture)
         .child(output)
         .child(backend)
@@ -1346,7 +1433,7 @@ pub(super) fn choice_trigger(
     activate: Option<Activate>,
 ) -> Stateful<Div> {
     let tint = if enabled {
-        brume::FOREGROUND
+        brume::ACCENT
     } else {
         brume::DISABLED_TEXT
     };
@@ -1364,18 +1451,23 @@ pub(super) fn choice_trigger(
         .flex()
         .items_center()
         .gap(px(brume::MENU_ITEM_GAP))
-        .px(px(brume::MENU_ROW_INSET))
+        .px(px(4.))
         .rounded(px(brume::RADIUS_CONTROL))
         .border_1()
-        .border_color(brume::DIVIDER)
-        .bg(if enabled {
-            brume::CONTROL
-        } else {
-            brume::DISABLED_FILL
-        })
+        .border_color(gpui::transparent_black())
         .role(Role::ComboBox)
         .aria_label(accessible)
         .aria_description(display.clone())
+        .child(
+            div()
+                .text_size(px(14.))
+                .text_color(if enabled {
+                    brume::FOREGROUND
+                } else {
+                    brume::DISABLED_TEXT
+                })
+                .child(accessible),
+        )
         .aria_expanded(open)
         .tab_stop(enabled)
         .when(enabled, |trigger| trigger.track_focus(focus))
@@ -1386,6 +1478,7 @@ pub(super) fn choice_trigger(
                 .overflow_hidden()
                 .text_size(px(brume::FONT_SIZE))
                 .text_color(tint)
+                .text_right()
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(SharedString::from(display)),
@@ -1528,15 +1621,10 @@ fn toggle(
         .flex()
         .items_center()
         .gap(px(brume::MENU_ITEM_GAP))
-        .px(px(brume::MENU_ROW_INSET))
+        .px(px(4.))
         .rounded(px(brume::RADIUS_CONTROL))
         .border_1()
-        .border_color(brume::DIVIDER)
-        .bg(if enabled {
-            brume::CONTROL
-        } else {
-            brume::DISABLED_FILL
-        })
+        .border_color(gpui::transparent_black())
         .role(Role::CheckBox)
         .aria_label(accessible)
         .aria_toggled(if checked {
