@@ -2,9 +2,15 @@
 
 ## [Unreleased]
 
-- feat(ui): add the adaptive Intervalle toolbar and docked settings inspector
-- test(gpui): stabilize capture format dropdown fixture
-- chore(release): bump version to 2.7.5 and update changelog
+- chore(release): bump version to 2.8.0 and update changelog
+
+## [2.8.0] - 2026-12-26
+
+### Features
+
+- feat(ui): add the adaptive Intervalle toolbar and docked settings inspector ([f2540867](https://github.com/Anthodev/furami/commit/f254086772f706facd3b936eb62a424b80a0c1c8)). Change the capture source, resolution, frame rate, frame generation and audio output from a single toolbar that adapts to the window width. The Capture, Audio and Preferences tabs sit beside the video so settings never cover the picture.
+
+Full changelog: [v2.7.5...v2.8.0](https://github.com/Anthodev/furami/compare/v2.7.5...v2.8.0)
 
 ## [2.7.5] - 2026-12-23
 
