@@ -105,7 +105,15 @@ out=$(mktemp -d)
 for test in test-inference-size test-yuv; do
     c++ -std=c++17 -O3 yuv.cpp "$test.cpp" -o "$out/$test" && "$out/$test" || exit 1
 done
+c++ -std=c++17 -O3 -DFURAMI_YUV_TEST yuv.cpp test-output.cpp -o "$out/test-output" &&
+    "$out/test-output"
 ```
+
+The output test compares every byte with forced scalar conversion. On AVX2
+it also checks the number of pixels processed in SIMD blocks. Run
+`"$out/test-output" --bench` on such a CPU for CSV timings of conversion
+alone and with resizing to 1440p (four warm-up pairs, then ten AB/BA cycles;
+A = scalar, B = automatic dispatch). This measures CPU output, not inference.
 
 To exercise the Vulkan capability checks and compile and inspect the shader
 without a GPU, use the same unpacked ncnn (including glslang) and RIFE

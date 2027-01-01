@@ -6,7 +6,8 @@
 #include <string_view>
 
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-#include <tmmintrin.h>
+#include <immintrin.h>
+#define FURAMI_AVX2 1
 #define FURAMI_SSSE3 1
 #endif
 
@@ -21,6 +22,10 @@
 #endif
 
 namespace furami {
+#ifdef FURAMI_YUV_TEST
+extern bool force_scalar;
+extern std::size_t vector_pixels;
+#endif
 namespace {
 
 // Choose the inference cap once, before warm-up. Never upscale smaller inputs.
@@ -624,6 +629,89 @@ void to_rgb(const uint8_t* __restrict source, Layout layout, uint8_t* __restrict
     }
 }
 
+#ifdef FURAMI_AVX2
+struct Rgb8 {
+    // One 32-bit lane per pixel: signed 16-bit (R,G) and (B,0) pairs for madd.
+    __m256i rg, b;
+};
+
+__attribute__((target("avx2")))
+inline Rgb8 load_rgb8(const uint8_t* src) {
+    // Two overlapping loads cover exactly 24 bytes. Each 128-bit half of
+    // pshufb sees four pixels, starting at offset 0 and 4 respectively.
+    const auto lo = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+    const auto hi = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + 8));
+    const auto bytes = _mm256_inserti128_si256(_mm256_castsi128_si256(lo), hi, 1);
+    const auto rg = _mm256_setr_epi8(
+        0, -1, 1, -1, 3, -1, 4, -1, 6, -1, 7, -1, 9, -1, 10, -1,
+        4, -1, 5, -1, 7, -1, 8, -1, 10, -1, 11, -1, 13, -1, 14, -1);
+    const auto b = _mm256_setr_epi8(
+        2, -1, -1, -1, 5, -1, -1, -1, 8, -1, -1, -1, 11, -1, -1, -1,
+        6, -1, -1, -1, 9, -1, -1, -1, 12, -1, -1, -1, 15, -1, -1, -1);
+    return {_mm256_shuffle_epi8(bytes, rg), _mm256_shuffle_epi8(bytes, b)};
+}
+
+struct Channel {
+    int r, g, b, bias, lo, hi;
+};
+
+__attribute__((target("avx2")))
+inline __m128i convert8(Rgb8 pixels, Channel c) {
+    // |coefficient| <= 23436 and each RGB component <= 4 * 255. No intermediate
+    // saturation: round only once, with the original Q15 bias and shift.
+    const auto rg = _mm256_setr_epi16(c.r, c.g, c.r, c.g, c.r, c.g, c.r, c.g,
+                                     c.r, c.g, c.r, c.g, c.r, c.g, c.r, c.g);
+    const auto sum = _mm256_add_epi32(_mm256_madd_epi16(pixels.rg, rg),
+                                     _mm256_madd_epi16(pixels.b, _mm256_set1_epi32(c.b)));
+    const auto rounded = _mm256_srai_epi32(_mm256_add_epi32(sum, _mm256_set1_epi32(c.bias)), 15);
+    const auto words = _mm_packs_epi32(_mm256_castsi256_si128(rounded),
+                                       _mm256_extracti128_si256(rounded, 1));
+    const auto bytes = _mm_packus_epi16(words, words);
+    return _mm_min_epu8(_mm_max_epu8(bytes, _mm_set1_epi8(c.lo)), _mm_set1_epi8(c.hi));
+}
+
+__attribute__((target("avx2")))
+int to_yuv_avx2(const uint8_t* rgb, Layout layout, uint8_t* dest,
+                Channel y, Channel u, Channel v) {
+    const auto [width, height] = layout.size;
+    const int end = width / 8 * 8;
+    const auto even = _mm_setr_epi8(0, 2, 4, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+    uint8_t* du = dest + layout.size.pixels();
+    uint8_t* dv = du + (layout.bytes() - layout.size.pixels()) / 2;
+    for (int row = 0; row < height; row += layout.chroma_rows) {
+        for (int col = 0; col < end; col += 8) {
+            const auto offset = std::size_t(row) * width + col;
+            auto p = load_rgb8(rgb + 3 * offset);
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(dest + offset), convert8(p, y));
+            if (layout.chroma_rows == 2) {
+                const auto q = load_rgb8(rgb + 3 * (offset + width));
+                _mm_storel_epi64(reinterpret_cast<__m128i*>(dest + offset + width), convert8(q, y));
+                if (layout.chroma_y == 128) {
+                    p.rg = _mm256_add_epi16(p.rg, q.rg);
+                    p.b = _mm256_add_epi16(p.b, q.b);
+                } else if (layout.chroma_y == 256) {
+                    p = q;
+                }
+            }
+            // Only even lanes are stored. Centered samples also include the
+            // odd neighbor; the coefficient already accounts for the count.
+            if (layout.chroma_x == 128) {
+                p.rg = _mm256_add_epi16(p.rg, _mm256_srli_epi64(p.rg, 32));
+                p.b = _mm256_add_epi16(p.b, _mm256_srli_epi64(p.b, 32));
+            }
+            _mm_storeu_si32(du + col / 2, _mm_shuffle_epi8(convert8(p, u), even));
+            _mm_storeu_si32(dv + col / 2, _mm_shuffle_epi8(convert8(p, v), even));
+#ifdef FURAMI_YUV_TEST
+            vector_pixels += 8 * layout.chroma_rows;
+#endif
+        }
+        du += width / 2;
+        dv += width / 2;
+    }
+    return end;
+}
+#endif
+
 void to_yuv(const uint8_t* __restrict rgb, Layout layout, uint8_t* __restrict dest) {
     const double kr = layout.bt709 ? 0.2126 : 0.299;
     const double kb = layout.bt709 ? 0.0722 : 0.114;
@@ -654,6 +742,22 @@ void to_yuv(const uint8_t* __restrict rgb, Layout layout, uint8_t* __restrict de
     const int32_t vb = static_cast<int32_t>(std::lround(-kb * scale_v * 32768.0));
     const int32_t c_bias = (128 << 15) + 16384;
 
+    int start = 0;
+#ifdef FURAMI_AVX2
+    bool use_avx2 = width >= 8 && __builtin_cpu_supports("avx2");
+#ifdef FURAMI_YUV_TEST
+    use_avx2 = use_avx2 && !force_scalar;
+#endif
+    if (use_avx2) {
+        start = to_yuv_avx2(rgb, layout, dest, {yr, yg, yb, y_bias, y0, y1},
+                            {ur, ug, ub, c_bias, c0, c1}, {vr, vg, vb, c_bias, c0, c1});
+        if (start == width)
+            return;
+    }
+#endif
+    // Scalar reference and remaining complete pixel pairs on each row.
+    rgb += start * 3;
+
     uint8_t* u = dest + layout.size.pixels();
     uint8_t* v = u + (layout.bytes() - layout.size.pixels()) / 2;
 
@@ -663,7 +767,9 @@ void to_yuv(const uint8_t* __restrict rgb, Layout layout, uint8_t* __restrict de
             const uint8_t* p1 = p0 + std::size_t(width) * 3;
             uint8_t* d0 = dest + std::size_t(row) * width;
             uint8_t* d1 = d0 + width;
-            for (int col = 0; col < width; col += 2) {
+            u += start / 2;
+            v += start / 2;
+            for (int col = start; col < width; col += 2) {
                 const int r00 = p0[0], g00 = p0[1], b00 = p0[2];
                 const int r01 = p0[3], g01 = p0[4], b01 = p0[5];
                 const int r10 = p1[0], g10 = p1[1], b10 = p1[2];
@@ -712,7 +818,9 @@ void to_yuv(const uint8_t* __restrict rgb, Layout layout, uint8_t* __restrict de
         for (int row = 0; row < height; ++row) {
             const uint8_t* p0 = rgb + std::size_t(row) * width * 3;
             uint8_t* d0 = dest + std::size_t(row) * width;
-            for (int col = 0; col < width; col += 2) {
+            u += start / 2;
+            v += start / 2;
+            for (int col = start; col < width; col += 2) {
                 const int r00 = p0[0], g00 = p0[1], b00 = p0[2];
                 const int r01 = p0[3], g01 = p0[4], b01 = p0[5];
                 d0[col] = clamp_range((yr * r00 + yg * g00 + yb * b00 + y_bias) >> 15, y0, y1);
