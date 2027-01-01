@@ -2,11 +2,16 @@
 
 ## [Unreleased]
 
-- perf(rife): prepare upscaled inputs directly from YUV on the GPU
+- chore(release): bump version to 2.8.1 and update changelog
 
-- perf(rife): accelerate bit-exact RGB to YUV conversion with AVX2
+## [2.8.1] - 2027-01-01
 
-- chore(release): bump version to 2.8.0 and update changelog
+### Performance
+
+- perf(rife): prepare upscaled inputs directly from YUV on the GPU ([0245f4d2](https://github.com/Anthodev/furami/commit/0245f4d2454c8e96f7fd72f6cef1019616551dc2)). With **Upscaling** on, when the GPU can run the new Vulkan preparation pipeline, Furami builds the padded RGB inputs directly from the original YUV frames on the GPU instead of converting and uploading RGB on the CPU. If that pipeline cannot be set up, CPU conversion and RGB upload remain available, without giving up native Upscaling reconstruction where it is supported.
+- perf(rife): accelerate bit-exact RGB to YUV conversion with AVX2 ([b3715dc5](https://github.com/Anthodev/furami/commit/b3715dc5bb0cbce8903efbd27142693ce65decc8)). On AVX2-capable CPUs, the RGB to YUV conversion used for frame generation now processes pixels in wider SIMD blocks while producing exactly the same bytes as before. CPUs without AVX2 keep using the existing conversion path.
+
+Full changelog: [v2.8.0...v2.8.1](https://github.com/Anthodev/furami/compare/v2.8.0...v2.8.1)
 
 ## [2.8.0] - 2026-12-26
 
