@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- docs(readme): update video latency measurements for 2.8.1
+
 - chore(release): bump version to 2.8.1 and update changelog
 
 ## [2.8.1] - 2027-01-01

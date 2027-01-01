@@ -146,19 +146,19 @@ In one laptop test on a Framework 13 Pro (Intel Core Ultra X7 358H), **2×** wit
 
 ### Video latency by mode
 
-Choose **Off** for the most responsive preview or **2×** for smoother motion. On this setup, **2×** added about 32–33 ms to median video latency, roughly one frame at 30 fps.
+Choose **Off** for the most responsive preview or **2×** for smoother motion. On this setup, **2×** added 31.42–32.62 ms to median video latency, roughly one frame at 30 fps.
 
-**Test setup:** Instrumented 2.7.2 configuration (not the release AppImage), RIFE 4.6, Ryzen 7 7800X3D, Radeon RX 7900 XTX, Fedora Linux 45 with Hyprland/XWayland. A Genki ShadowCast 3 captured 1440p60 NV12 with the game set to 30 fps.
+**Test setup:** An instrumented 2.8.1 candidate (not the release AppImage) ran RIFE 4.6 on a Ryzen 7 7800X3D and Radeon RX 7900 XTX under Fedora Linux 45. A Genki ShadowCast 3 captured 1440p60 NV12 with Furami’s audio muted. The game targeted 30 fps; we did not independently verify its frame rate.
 
 | Frame generation | Upscaling | Median (ms) | p95 (ms) | Median increase vs. Off (ms) |
 | --- | --- | ---: | ---: | ---: |
-| Off | Off | 16.83 | 16.93 | 0.00 |
-| 2× Normal | Off | 48.58 | 49.67 | +31.75 |
-| 2× Performance | Off | 48.59 | 48.74 | +31.76 |
-| 2× Normal | On | 50.08 | 50.73 | +33.25 |
-| 2× Performance | On | 48.43 | 48.58 | +31.60 |
+| Off | Off | 16.83 | 16.89 | 0.00 |
+| 2× Normal | Off | 49.44 | 49.57 | +32.62 |
+| 2× Performance | Off | 48.25 | 48.37 | +31.42 |
+| 2× Normal | On | 49.24 | 49.36 | +32.41 |
+| 2× Performance | On | 48.60 | 48.72 | +31.77 |
 
-We timed original frames only, from V4L2 capture to just before mpv submitted them for display. This is not controller-to-screen latency. For each mode, we averaged the medians and the 95th percentiles (p95) separately across two retained 60-second windows after startup.
+We timed original frames only, from V4L2 capture to just before mpv submitted them for display. This is not controller-to-screen latency. For each mode, we averaged the medians and the 95th percentiles (p95) separately across two retained 60-second windows after startup. Over the retained windows, the mpv frame-drop and decoder-drop counters recorded no additional drops.
 
 ### Frame generation limitations
 
