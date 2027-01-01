@@ -83,6 +83,16 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(result["reconstruction"], expected)
             self.assertEqual(result["timings"]["total_us"]["p99"], 25)
 
+    def test_preparation_diagnostics_are_independent_of_reconstruction(self):
+        for gpu in (False, True):
+            sample = record(profile=3, native=True, gpu_preparation=gpu)
+            result = summarize(line(sample), 3, 1)
+            self.assertEqual(result["preparation"], "gpu" if gpu else "cpu")
+            self.assertEqual(result["reconstruction"], "native")
+        for bad in (record(gpu_preparation=True), record(gpu_preparation=0)):
+            with self.assertRaises(ValueError):
+                summarize(line(bad), 1, 1)
+
     def test_missing_extra_or_corrupt_diagnostics_fail_closed(self):
         good = line(record())
         for data in (b"", b"driver noise\n", good * 2, line(record(warmup=True)),
@@ -251,7 +261,33 @@ def cache_probe(job, pixels, chroma, _samples):
         job(changed, b)
 
 
-def check_cache(helper, model, uuid):
+def check_transfers(row, label, size, multiplier, yuv422, gpu_preparation):
+    profile = row["profile"]
+    if row["native"] != (profile >= 3) or row["gpu_preparation"] != gpu_preparation:
+        raise RuntimeError(f"{label}: unexpected reconstruction or preparation path")
+    if gpu_preparation != (row["input_conversion_us"] == 0):
+        raise RuntimeError(f"{label}: inconsistent CPU conversion time")
+    if profile >= 3:
+        wire = size[0] * size[1] * (4 if yuv422 else 3) // 2
+        if row["download_bytes"] != wire:
+            raise RuntimeError(f"{label}: inconsistent native download count")
+        # These fixtures all exceed the inference cap. Match even rounding
+        # before testing the height limit (854x480 fits a 16:9 input).
+        cap = (1152, 648) if profile == 3 else (854, 480)
+        width, height = cap[0], size[1] * cap[0] // size[0] & ~1
+        if height > cap[1]:
+            width, height = size[0] * cap[1] // size[1] & ~1, cap[1]
+        upload = wire + (0 if gpu_preparation else width * height * 3)
+    else:
+        # Classic uploads and downloads use the same RGB representation.
+        upload, remainder = divmod(row["download_bytes"], multiplier - 1)
+        if remainder or not upload:
+            raise RuntimeError(f"{label}: inconsistent classic download count")
+    if row["upload_bytes"] != (1 if row["cache_hit"] else 2) * upload:
+        raise RuntimeError(f"{label}: inconsistent upload count")
+
+
+def check_cache(helper, model, uuid, profile, gpu_preparation):
     check = runpy.run_path(str(Path(__file__).with_name("test-warmup.py")))["check"]
     cases = (
         ((2560, 1440), 2, True),
@@ -260,24 +296,23 @@ def check_cache(helper, model, uuid):
         ((1280, 720), 4, False),
     )
     for size, multiplier, eligible in cases:
+        if profile >= 3 and multiplier != 2:
+            continue
         for yuv422 in (False, True):
             expected = [False, eligible, False, False, False]
             reader, writer = socket.socketpair()
             with reader, writer:
                 measurement = Measurement(reader, writer, size, len(expected))
-                check(str(helper.resolve()), model, uuid, multiplier, profile=2, yuv422=yuv422,
+                check(str(helper.resolve()), model, uuid, multiplier, profile=profile, yuv422=yuv422,
                       measurement=measurement, workload=cache_probe)
-                measurement.finish(2)
-                rows = read_jobs(measurement.log, 2, len(expected))
-            label = f"Performance {size} ×{multiplier} yuv422={yuv422}"
+                measurement.finish(profile)
+                rows = read_jobs(measurement.log, profile, len(expected))
+            label = f"profile={profile} {size} ×{multiplier} yuv422={yuv422}"
             hits = [row["cache_hit"] for row in rows]
             if hits != expected:
                 raise RuntimeError(f"{label}: expected cache hits {expected}, got {hits}")
-            # Classic uploads and downloads use the same RGB representation.
-            for row, hit in zip(rows, expected, strict=True):
-                rgb, remainder = divmod(row["download_bytes"], multiplier - 1)
-                if remainder or not rgb or row["upload_bytes"] != (1 if hit else 2) * rgb:
-                    raise RuntimeError(f"{label}: inconsistent upload count")
+            for row in rows:
+                check_transfers(row, label, size, multiplier, yuv422, gpu_preparation)
             print(f"{label}: cache and upload counts passed")
 
 
@@ -288,7 +323,10 @@ if __name__ == "__main__":
         parser.add_argument("helper", type=Path)
         parser.add_argument("model", type=Path)
         parser.add_argument("uuid", type=UUID)
+        parser.add_argument("--cpu-preparation", action="store_true",
+                            help="expect the native reconstruction + CPU preparation test helper")
         args = parser.parse_args()
-        check_cache(args.helper, args.model, args.uuid)
+        for profile in (2, 3, 4):
+            check_cache(args.helper, args.model, args.uuid, profile, profile >= 3 and not args.cpu_preparation)
     else:
         unittest.main()

@@ -28,6 +28,24 @@ extern std::size_t vector_pixels;
 #endif
 namespace {
 
+// Compute Q8 taps on the CPU for both paths. FP32 coordinates can change
+// which side of a half-integer a sample falls on.
+struct ResizeAxis {
+    const double step, bias, last;
+
+    ResizeAxis(int from, int to, double offset)
+        : step(double(from) / to), bias(offset * (step - 1.0)), last(from - 1) {}
+
+    ResizeTap operator()(int i) const {
+        const double coord = std::clamp(i * step + bias, 0.0, last);
+        const int lo = int(coord);
+        return {lo, int(std::lround((coord - lo) * 256.0))};
+    }
+};
+
+double chroma_offset_x(Layout from) { return 0.25 + from.chroma_x / 512.0; }
+double chroma_offset_y(Layout from) { return (0.5 + from.chroma_y / 256.0) / from.chroma_rows; }
+
 // Choose the inference cap once, before warm-up. Never upscale smaller inputs.
 Size inference_size(Size input, InferenceProfile profile) {
     constexpr Size performance{854, 480};
@@ -417,14 +435,10 @@ void resize_plane(const uint8_t* __restrict src, int aw, int ah,
         }))
         return;
 
-    const double dx = double(aw) / bw;
-    const double bias_x = offset_x * (dx - 1.0);
-    const double max_x = double(aw - 1);
+    const ResizeAxis x_axis(aw, bw, offset_x);
     for (int col = 0; col < bw; ++col) {
-        const double coord = std::clamp(col * dx + bias_x, 0.0, max_x);
-        const int lo = int(coord);
+        const auto [lo, w1] = x_axis(col);
         const int hi = lo + 1 < aw ? lo + 1 : aw - 1;
-        const int w1 = int(std::lround((coord - lo) * 256.0));
         x_taps[col] = {lo, hi, static_cast<uint16_t>(256 - w1), static_cast<uint16_t>(w1)};
     }
     int vector_width = 0;
@@ -434,6 +448,7 @@ void resize_plane(const uint8_t* __restrict src, int aw, int ah,
     // Eight pairs fit one load at dx <= 2 (7 * 2 + 2 bytes); otherwise
     // four pairs fit each of two loads at dx <= 4 (3 * 4 + 2 bytes).
     // Clamp each load, not its taps, so even the last read stays in the row.
+    const double dx = x_axis.step;
     const bool single_load = dx <= 2;
     if (aw >= 16 && bw <= max_width && dx <= 4 && __builtin_cpu_supports("ssse3")) {
         vector_width = bw / 8 * 8;
@@ -465,14 +480,11 @@ void resize_plane(const uint8_t* __restrict src, int aw, int ah,
             out[col] = static_cast<uint16_t>(s[xt[col].lo] * xt[col].w0 + s[xt[col].hi] * xt[col].w1);
     };
     int cached0 = -1, cached1 = -1;
-    const double dy = double(ah) / bh;
-    const double bias_y = offset_y * (dy - 1.0);
-    const double max_y = double(ah - 1);
+    const ResizeAxis y_axis(ah, bh, offset_y);
     for (int row = 0; row < bh; ++row) {
-        const double coord = std::clamp(row * dy + bias_y, 0.0, max_y);
-        const int y0 = int(coord);
+        const auto [y0, weight] = y_axis(row);
         const int y1 = y0 + 1 < ah ? y0 + 1 : ah - 1;
-        const uint32_t wy1 = static_cast<uint32_t>(std::lround((coord - y0) * 256.0));
+        const uint32_t wy1 = weight;
         const uint32_t wy0 = 256 - wy1;
         uint16_t* b0;
         if (y0 == cached0) {
@@ -526,18 +538,31 @@ void resize_planes(const uint8_t* source, Layout from, uint8_t* dest, Layout to,
     // luma center 0.5 + chroma/256 inside it. Bilinear plane resampling maps
     // a dest cell x to source cell x * ratio + offset(ratio, siting), with
     // offset (1/4 + chroma_x/512) for x and (1/2 + chroma_y/256)/rows for y.
-    const double offset_x = 0.25 + from.chroma_x / 512.0;
-    const double offset_y = (0.5 + from.chroma_y / 256.0) / from.chroma_rows;
+    const double offset_x = chroma_offset_x(from);
+    const double offset_y = chroma_offset_y(from);
     const std::size_t a_chroma = std::size_t(aw) * ah;
     const std::size_t b_chroma = std::size_t(bw) * bh;
     resize_plane(source, aw, ah, dest, bw, bh, offset_x, offset_y, x_taps, row0, row1);
     resize_plane(source + a_chroma, aw, ah, dest + b_chroma, bw, bh, offset_x, offset_y, x_taps, row0, row1);
 }
 
-// Let the compiler vectorize the RGB24 stores on AVX2.
-FURAMI_AVX2_CLONES
-void to_rgb(const uint8_t* __restrict source, Layout layout, uint8_t* __restrict rgb,
-            std::vector<int16_t>& u_line, std::vector<int16_t>& v_line) {
+} // namespace
+
+std::vector<ResizeTap> resize_taps(Layout wire, Size size) {
+    std::vector<ResizeTap> taps;
+    const auto append = [&](int from, int to, double offset) {
+        const ResizeAxis axis(from, to, offset);
+        for (int i = 0; i < to; ++i)
+            taps.push_back(axis(i));
+    };
+    append(wire.size.width, size.width, 0.5);
+    append(wire.size.height, size.height, 0.5);
+    append(wire.size.width / 2, size.width / 2, chroma_offset_x(wire));
+    append(wire.size.height / wire.chroma_rows, size.height / wire.chroma_rows, chroma_offset_y(wire));
+    return taps;
+}
+
+RgbCoefficients rgb_coefficients(Layout layout) {
     const double kr = layout.bt709 ? 0.2126 : 0.299;
     const double kb = layout.bt709 ? 0.0722 : 0.114;
     const double kg = 1.0 - kr - kb;
@@ -554,6 +579,16 @@ void to_rgb(const uint8_t* __restrict source, Layout layout, uint8_t* __restrict
     const int32_t c_gu = static_cast<int32_t>(std::lround(gu * 1024.0));
     const int32_t c_gv = static_cast<int32_t>(std::lround(gv * 1024.0));
     const int32_t c_bu = static_cast<int32_t>(std::lround(blue * 1024.0));
+    return {y0, c_y, c_rv, c_gu, c_gv, c_bu};
+}
+
+namespace {
+
+// Let the compiler vectorize the RGB24 stores on AVX2.
+FURAMI_AVX2_CLONES
+void to_rgb(const uint8_t* __restrict source, Layout layout, uint8_t* __restrict rgb,
+            std::vector<int16_t>& u_line, std::vector<int16_t>& v_line) {
+    const auto [y0, c_y, c_rv, c_gu, c_gv, c_bu] = rgb_coefficients(layout);
 
     const int width = layout.size.width;
     const int height = layout.size.height;

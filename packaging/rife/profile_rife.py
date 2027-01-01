@@ -55,6 +55,9 @@ def summarize(log, profile, samples):
     native = rows[0].get("native", False if profile <= 2 else None)
     if type(native) is not bool or (native and profile <= 2):
         raise ValueError("missing or inconsistent reconstruction path")
+    gpu_preparation = rows[0].get("gpu_preparation", False)  # Older helpers always convert on CPU.
+    if type(gpu_preparation) is not bool or (gpu_preparation and not native):
+        raise ValueError("invalid preparation path")
     durations = {key for key in rows[0] if key.endswith("_us")}
     if not {"total_us", "submit_wait_us", "gpu_us"} <= durations:
         raise ValueError("missing required job timing")
@@ -66,6 +69,8 @@ def summarize(log, profile, samples):
         statuses[status] += 1
         if row.get("native") is not rows[0].get("native") or type(row.get("cache_hit")) is not bool:
             raise ValueError("invalid native or cache_hit diagnostic")
+        if row.get("gpu_preparation") is not rows[0].get("gpu_preparation"):
+            raise ValueError("inconsistent preparation path")
         for key in ("upload_bytes", "download_bytes"):
             if type(row.get(key)) is not int or row[key] < 0:
                 raise ValueError(f"invalid {key}")
@@ -85,6 +90,7 @@ def summarize(log, profile, samples):
     return {
         "profile": profile, "name": PROFILES[profile],
         "reconstruction": "classic" if profile <= 2 else "native" if native else "fallback",
+        "preparation": "gpu" if gpu_preparation else "cpu",
         "samples": samples,
         "gpu_status": statuses,
         "cache_hits": sum(row["cache_hit"] for row in rows),

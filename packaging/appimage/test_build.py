@@ -173,7 +173,8 @@ class CandidateCommitTests(unittest.TestCase):
             # Keep the fixture independent of the allowlist so omitted inputs fail this test.
             recipe_files = (
                 'CMakeLists.txt', 'README.md', 'build.sh', 'helper.cpp', 'inference.cpp',
-                'inference.h', 'native.comp', 'sources.lock', 'warp.patch', 'yuv.cpp', 'yuv.h',
+                'inference.h', 'native.comp', 'native_pre.comp', 'native_pre.h',
+                'sources.lock', 'warp.patch', 'yuv.cpp', 'yuv.h',
             )
             for relative in recipe_files:
                 if relative != 'sources.lock':

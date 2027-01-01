@@ -6,6 +6,8 @@
 #include "pipeline.h"
 #include "rife_ops.h"
 #include "native.comp.hex.h"
+#include "native_pre.h"
+#include "native_pre.comp.hex.h"
 #include "rife_postproc.comp.hex.h"
 #include "rife_preproc.comp.hex.h"
 #include "rife_v4_timestep.comp.hex.h"
@@ -96,6 +98,64 @@ bool native_candidate(const Layout& wire, int multiplier, const ncnn::Option& op
            (wire.size.height + native_group - 1) / native_group <= limits.maxComputeWorkGroupCount[1];
 }
 
+bool NativePre::supported(Layout wire, Size padded, const VkPhysicalDeviceLimits& limits) {
+    // Reconstruction already requires five SSBOs and both storage types.
+    // Preparation dispatches over the padded tensor, not the original.
+    return limits.maxComputeWorkGroupSize[0] >= native_group &&
+           limits.maxComputeWorkGroupSize[1] >= native_group &&
+           limits.maxComputeWorkGroupSize[2] >= 1 &&
+           limits.maxComputeWorkGroupInvocations >= native_group * native_group &&
+           (padded.width + native_group - 1) / native_group <= limits.maxComputeWorkGroupCount[0] &&
+           (padded.height + native_group - 1) / native_group <= limits.maxComputeWorkGroupCount[1] &&
+           limits.maxComputeWorkGroupCount[2] >= 1 &&
+           limits.maxPushConstantsSize >= 16 * sizeof(int32_t) &&
+           limits.maxStorageBufferRange >= wire.bytes() &&
+           limits.maxStorageBufferRange >= padded.pixels() * 3 * sizeof(uint16_t);
+}
+
+std::unique_ptr<NativePre> NativePre::create(const ncnn::VulkanDevice& gpu, ncnn::VkCompute& cmd,
+                                              const ncnn::Option& opt, Layout wire, Size size,
+                                              Size padded, const VkPhysicalDeviceLimits& limits) {
+    if (!supported(wire, padded, limits))
+        return nullptr;
+    auto pre = std::unique_ptr<NativePre>(new NativePre(gpu));
+    pre->pipeline.set_optimal_local_size_xyz(native_group, native_group, 1);
+    if (!compile(pre->pipeline, native_pre_comp_data, sizeof(native_pre_comp_data), opt, {}))
+        return nullptr;
+
+    const auto c = rgb_coefficients(wire);
+    for (int value : {wire.size.width, wire.size.height, size.width, size.height,
+                      padded.width, padded.height, int(padded.pixels()),
+                      wire.chroma_rows, wire.chroma_x, wire.chroma_y,
+                      c.y0, c.c_y, c.c_rv, c.c_gu, c.c_gv, c.c_bu}) {
+        ncnn::vk_constant_type param;
+        param.i = value;
+        pre->params.push_back(param);
+    }
+    pre->grid.w = padded.width;
+    pre->grid.h = padded.height;
+    pre->grid.d = pre->grid.c = 1;
+
+    // Immutable for this HELLO. record_clone copies into staging immediately.
+    static_assert(sizeof(ResizeTap) == 2 * sizeof(int32_t));
+    auto table = resize_taps(wire, size);
+    if (table.size() * sizeof(ResizeTap) > limits.maxStorageBufferRange)
+        return nullptr;
+    cmd.record_clone(ncnn::Mat(int(table.size()), table.data(), sizeof(ResizeTap), 1), pre->taps, opt);
+    if (pre->taps.empty())
+        return nullptr;
+    return pre;
+}
+
+bool NativePre::record(ncnn::VkCompute& cmd, const ncnn::VkMat& original,
+                       ncnn::VkMat& tensor, ncnn::VkAllocator* blob) const {
+    tensor.create(grid.w, grid.h, 3, std::size_t{2}, 1, blob);
+    if (tensor.empty() || tensor.cstep != std::size_t(grid.w) * grid.h)
+        return false;
+    cmd.record_pipeline(&pipeline, {original, taps, tensor}, params, grid);
+    return true;
+}
+
 struct Inference::Impl {
     const ncnn::VulkanDevice& gpu;
     const Layout wire;
@@ -119,6 +179,7 @@ struct Inference::Impl {
 
     bool output_selected = false;
     std::unique_ptr<ncnn::Pipeline> reconstruction;
+    std::unique_ptr<NativePre> native_pre;
     std::vector<ncnn::vk_constant_type> native_params;
 
 #if FURAMI_RIFE_DIAGNOSTICS
@@ -153,6 +214,7 @@ struct Inference::Impl {
 
     ~Impl() {
         previous_b = {};
+        native_pre.reset();
         if (blob)
             gpu.reclaim_blob_allocator(blob);
         if (staging)
@@ -195,7 +257,7 @@ struct Inference::Impl {
 
     // Only pipeline setup may fall back to out0. The warm-up selects the
     // path once, before the first extraction or command submission.
-    void select_output(int multiplier) {
+    void select_output(int multiplier, ncnn::VkCompute& cmd, const ncnn::Option& opt) {
         output_selected = true;
         if (!upscaled(wire.inference_profile))
             return;
@@ -220,6 +282,12 @@ struct Inference::Impl {
         native_params[6].i = wire.chroma_x;
         native_params[7].i = wire.chroma_y;
         reconstruction = std::move(pipeline);
+
+        // A preparation setup failure must not downgrade reconstruction.
+#ifdef FURAMI_TEST_PRE_FALLBACK
+        properties.properties.limits.maxPushConstantsSize = 8 * sizeof(int32_t);
+#endif
+        native_pre = NativePre::create(gpu, cmd, opt, wire, size, padded, properties.properties.limits);
     }
 
     bool prepare(ncnn::VkCompute& cmd, const ncnn::Option& opt, const uint8_t* source,
@@ -231,6 +299,8 @@ struct Inference::Impl {
             cmd.record_clone(yuv, input.original, opt);
             if (input.original.empty())
                 return false;
+            if (native_pre)
+                return native_pre->record(cmd, input.original, input.inference, blob);
         }
         auto& prepared = input.inference;
         RIFE_PROFILE(converting());
@@ -366,8 +436,6 @@ struct Inference::Impl {
         opt.staging_vkallocator = staging;
         if (upscaled(wire.inference_profile) && multiplier != 2)
             return false;
-        if (!output_selected)
-            select_output(multiplier);
         Prepared a, b;
         // The synthetic warm-up passes the same slot twice. Real slots are
         // overwritten between jobs; only their full YUV contents identify A.
@@ -379,7 +447,6 @@ struct Inference::Impl {
             a = previous_b;
         previous_b = {};
 
-        RIFE_PROFILE(inputs(!a.inference.empty(), bool(reconstruction), opt.use_int8_storage));
         // Reuse the private buffer, not the shared slot, as the source for B.
         // On failure both the snapshot and the tensors die with this job.
         if (cache) {
@@ -390,6 +457,9 @@ struct Inference::Impl {
             // Keep RGB uploads alive until the first render waits for preprocessing to finish.
             ncnn::VkMat raw_a, raw_b;
             ncnn::VkCompute cmd(&gpu);
+            if (!output_selected)
+                select_output(multiplier, cmd, opt);
+            RIFE_PROFILE(inputs(!a.inference.empty(), bool(reconstruction), opt.use_int8_storage, bool(native_pre)));
             RIFE_PROFILE(begin(cmd));
             if ((a.inference.empty() && !prepare(cmd, opt, first, a, raw_a)) ||
                 !prepare(cmd, opt, second, b, raw_b) ||

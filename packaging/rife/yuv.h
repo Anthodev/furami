@@ -39,6 +39,18 @@ struct Layout {
     std::size_t bytes() const { return size.pixels() + size.pixels() / chroma_rows; }
 };
 
+struct RgbCoefficients {
+    int32_t y0, c_y, c_rv, c_gu, c_gv, c_bu;
+};
+
+struct ResizeTap {
+    int32_t lo, w1;
+};
+
+RgbCoefficients rgb_coefficients(Layout layout);
+// Concatenated X/Y luma, then X/Y chroma, in native_pre.comp binding order.
+std::vector<ResizeTap> resize_taps(Layout wire, Size size);
+
 class YuvRgb {
 public:
     explicit YuvRgb(Layout wire);

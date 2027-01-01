@@ -58,7 +58,7 @@ int main() {
         Profile p(wire, {4, 4}, 36, 1.5);
         Command cmd;
         p.start(true, 2);
-        p.inputs(false, false, true);
+        p.inputs(false, false, true, false);
         assert(render(p, cmd));
         assert(cmd.creates == 1 && cmd.submits == 1 && cmd.reads == 1);
         assert((cmd.marks == std::vector<uint32_t>{0, 1, 2, 3, 4}));
@@ -72,7 +72,7 @@ int main() {
         assert(line.find("\"gpu_inference_us\":1.500") != std::string::npos);
 
         p.start(false, 2);
-        p.inputs(true, true, true);
+        p.inputs(true, true, true, false);
         Command missing;
         missing.read_result = -1;
         assert(render(p, missing));
@@ -83,12 +83,23 @@ int main() {
         assert(line.find("\"download_bytes\":96,") != std::string::npos);
         assert(line.find("\"gpu_us\":null") != std::string::npos);
         assert(line.find("\"gpu_inference_us\":null") != std::string::npos);
+        assert(line.find("\"gpu_preparation\":false") != std::string::npos);
+
+        for (bool hit : {false, true}) {
+            p.start(false, 2);
+            p.inputs(hit, true, true, true);
+            line = p.line();
+            assert(line.find("\"gpu_preparation\":true") != std::string::npos);
+            assert(line.find(hit ? "\"upload_bytes\":96," : "\"upload_bytes\":192,") != std::string::npos);
+            assert(line.find("\"download_bytes\":96,") != std::string::npos);
+            assert(line.find("\"input_conversion_us\":0.000") != std::string::npos);
+        }
     }
 
     Layout wire{{8, 8}, 1, true, false, 0, 0, Mode::Normal};
     Profile unsupported(wire, {4, 4}, 0, 1);
     unsupported.start(false, 4);
-    unsupported.inputs(false, false, false);
+    unsupported.inputs(false, false, false, false);
     for (int i = 0; i < 3; ++i) {
         Command cmd;
         assert(render(unsupported, cmd));

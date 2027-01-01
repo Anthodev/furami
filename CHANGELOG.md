@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- perf(rife): prepare upscaled inputs directly from YUV on the GPU
+
 - perf(rife): accelerate bit-exact RGB to YUV conversion with AVX2
 
 - chore(release): bump version to 2.8.0 and update changelog

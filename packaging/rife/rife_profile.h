@@ -26,7 +26,7 @@ class Profile {
 
     enum Marker { Start, Prepared, Inferred, OutputReady, Downloaded, Count };
     struct Sample {
-        bool warmup = false, native = false, hit = false;
+        bool warmup = false, native = false, gpu_preparation = false, hit = false;
         int outputs = 0;
         std::size_t upload = 0, download = 0;
         Clock::time_point start, conversion, stage;
@@ -91,13 +91,13 @@ public:
             job.unavailable = "unsupported";
     }
 
-    void inputs(bool hit, bool native, bool int8) {
+    void inputs(bool hit, bool native, bool int8, bool gpu_preparation) {
+        job.gpu_preparation = gpu_preparation;
         job.native = native;
         job.hit = hit;
-        // Logical CPU <-> device payload, not PCIe traffic. A native input
-        // includes both the inference RGB and the full original YUV.
+        // Logical per-frame payload, not PCIe traffic or one-time setup tables.
         const auto rgb = size.pixels() * 3 * (int8 ? 1 : sizeof(float));
-        job.upload = (hit ? 1 : 2) * (rgb + (native ? wire.bytes() : 0));
+        job.upload = (hit ? 1 : 2) * ((gpu_preparation ? 0 : rgb) + (native ? wire.bytes() : 0));
         job.download = job.outputs * (native ? wire.bytes() : rgb);
     }
 
@@ -155,6 +155,7 @@ public:
         out << std::boolalpha << std::fixed << std::setprecision(3)
             << "furami_rife_profile {\"profile\":" << unsigned(wire.inference_profile)
             << ",\"warmup\":" << job.warmup << ",\"native\":" << job.native
+            << ",\"gpu_preparation\":" << job.gpu_preparation
             << ",\"cache_hit\":" << job.hit << ",\"upload_bytes\":" << job.upload
             << ",\"download_bytes\":" << job.download << ",\"total_us\":" << total
             << ",\"prepare_us\":" << job.prepare << ",\"input_conversion_us\":" << job.input_conversion

@@ -63,6 +63,11 @@ The standard path scales RIFE's `out0` to capture size if needed. Upscaling
 uses RIFE 4.6's accumulated motion vectors (`327`) and mask (`332`) to
 reconstruct the intermediate frame from the original full-resolution YUV
 planes on the GPU. This requires both FP16 and INT8 storage in Vulkan.
+With native reconstruction the helper also tries to build the padded
+RGB tensor directly from each original YUV buffer. A small table of
+integer resize coordinates is uploaded once during warm-up. If this
+pipeline cannot be set up, CPU conversion and RGB upload remain available
+without giving up native reconstruction.
 If native reconstruction is unavailable, the helper uses the standard path
 on the same GPU at the selected cap. Neither path changes the original
 frames or output dimensions.
@@ -126,6 +131,14 @@ cmake -S . -B "$out" -DFURAMI_RIFE_BUILD_TESTS=ON \
 cmake --build "$out" --target test-native && "$out/test-native"
 ```
 
+On a GPU with the required storage support, also compare all three FP16
+planes (including padding) against CPU conversion plus upstream preprocessing.
+This test accepts the device UUID as 32 hex digits and needs no model:
+
+```sh
+cmake --build "$out" --target test-native-pre && "$out/test-native-pre" "${VULKAN_UUID//-/}"
+```
+
 ## Local profiling
 
 Run synthetic ×2 jobs back to back for profiles 1–4, without capture or
@@ -150,10 +163,11 @@ python3 packaging/rife/test-warmup.py "$out/furami-rife-helper-diagnostic" \
 The launcher sets `FURAMI_RIFE_PROFILE=1` for the helper. Add `--yuv422`
 for 4:2:2 instead of 4:2:0. `--size` sets the input size, not the inference
 cap. `--samples` counts jobs per profile after warm-up. The JSON report
-includes cache hits and the actual reconstruction path.
+includes cache hits, the actual reconstruction path and whether the
+input conversion ran on the CPU or GPU.
 
-To check classic Performance against the diagnostic helper's cache and
-upload counters in both formats, run:
+On a device with native support, check classic Performance and both
+Upscaling profiles against the cache and upload counters in both formats:
 
 ```sh
 python3 packaging/rife/test-profile.py --check-cache \
@@ -163,6 +177,9 @@ python3 packaging/rife/test-profile.py --check-cache \
 Only exact repeats at ×2 within the pixel limit should hit. The check
 covers the limit, a wider frame below it, a frame just over it, ×4,
 a first input identical to warm-up and one-byte changes in each plane.
+To force only the preparation fallback, configure the diagnostic build
+with `-DFURAMI_RIFE_BUILD_TESTS=ON`, build the `test-cpu-pre` target and
+repeat the command with `--cpu-preparation` and that helper instead.
 
 - **Timings:** p50, p95 and p99 use nearest rank in microseconds (p95 is
   the 95th smallest of 100 values). Each metric excludes missing values
@@ -171,7 +188,9 @@ a first input identical to warm-up and one-byte changes in each plane.
 - **Overlap:** `total_us` is wall time. `prepare_us` includes input conversion
   and `submit_wait_us` overlaps `gpu_us`. Do not add these timings.
 - **Transfers:** `logical_bytes` estimates total upload and download payloads,
-  not PCIe traffic. Vulkan timestamps bracket command groups; neither
+  not PCIe traffic or one-time setup. GPU preparation uploads just YUV;
+  CPU preparation with native reconstruction uploads both YUV and RGB.
+  Vulkan timestamps bracket command groups; neither
   `gpu_prepare_us` nor `gpu_download_us` isolates transfer time.
 
 Check the counters and reporting without a GPU or model:
