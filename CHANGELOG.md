@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- fix(website): use the Intervalle logo for the favicon, header and footer
+
 - fix(packaging): use the Intervalle logo for the AppImage and desktop shortcut
 
 - docs(readme): update video latency measurements for 2.8.1
