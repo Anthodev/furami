@@ -186,6 +186,14 @@ class BuildWorkspaceTests(unittest.TestCase):
         self.assertEqual({relative for relative in inputs if relative.startswith("src/")}, sources)
         self.assertFalse(any(relative.startswith("qml/") for relative in inputs))
 
+    def test_appimage_logo_matches_in_app_logo(self):
+        repository = app_build.REPOSITORY
+        self.assertEqual((repository / "assets/logo.svg").read_bytes(),
+                         (repository / "assets/icons/furami-intervalle.svg").read_bytes())
+        png = (repository / "assets/logo.png").read_bytes()
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">II", png[16:24]), (1024, 1024))
+
 
     @unittest.skipUnless(
         os.environ.get("FURAMI_RUN_RIFE_TESTS") == "1",
