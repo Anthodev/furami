@@ -2,13 +2,20 @@
 
 ## [Unreleased]
 
-- fix(website): use the Intervalle logo for the favicon, header and footer
+- chore(release): bump version to 2.8.2 and update changelog
 
-- fix(packaging): use the Intervalle logo for the AppImage and desktop shortcut
+## [2.8.2] - 2027-01-02
 
-- docs(readme): update video latency measurements for 2.8.1
+### Fixes
 
-- chore(release): bump version to 2.8.1 and update changelog
+- fix(website): use the Intervalle logo for the favicon, header and footer ([28f94311](https://github.com/Anthodev/furami/commit/28f94311b90ecdf1cea8dc33264083c8de54ebe5)). The website's favicon, header and footer now use the Intervalle logo instead of the previous mark.
+- fix(packaging): use the Intervalle logo for the AppImage and desktop shortcut ([87d18122](https://github.com/Anthodev/furami/commit/87d181220845eea9e3d4b608a12b1faac71c611b)). The AppImage and desktop shortcut now use the Intervalle logo as well.
+
+### Changes
+
+- docs(readme): update video latency measurements for 2.8.1 ([31d2d969](https://github.com/Anthodev/furami/commit/31d2d9692382210a3f5ae9bc1875ee1e551dab28)). The README's video latency table now reports the instrumented 2.8.1 measurements, with 2× adding 31.42–32.62 ms of median latency over Off.
+
+Full changelog: [v2.8.1...v2.8.2](https://github.com/Anthodev/furami/compare/v2.8.1...v2.8.2)
 
 ## [2.8.1] - 2027-01-01
 
